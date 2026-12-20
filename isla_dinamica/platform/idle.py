@@ -1,7 +1,9 @@
-"""Detectar inactividad con lo que haya: proceso (swayidle) o sondeo (X11, GNOME, KDE).
+"""Detectar inactividad con lo que haya: Wayland (ext-idle-notify), proceso (swayidle) o sondeo (X11,
+GNOME, KDE).
 
-Las dos formas tienen la misma interfaz (`on_idle(ts)`, `on_active(ts)`) y la misma señal de cambio de
-umbral (`set_after`). En wlroots se mantiene swayidle con ext-idle-notify; en X11 se consulta
+Todas las formas tienen la misma interfaz (`on_idle(ts)`, `on_active(ts)`) y la misma señal de cambio de
+umbral (`set_after`). En Wayland, si el compositor ofrece ext-idle-notify v2, se mide solo el teclado y el
+ratón (ignora inhibidores; ver platform/wayland_idle.py); si no, swayidle en wlroots; en X11 se consulta
 XScreenSaver directamente por ctypes (sin xprintidle) y en GNOME/KDE el reloj de inactividad del bus.
 """
 import ctypes
@@ -57,6 +59,17 @@ def gnome_idle_ms(bus):
         return 0
 
 
+def kde_idle_supported(bus=None):
+    """KDE en Wayland responde NotSupported a GetSessionIdleTime: entonces no sirve (siempre «0 ms»)."""
+    try:
+        bus = bus or Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver",
+                      "GetSessionIdleTime", None, GLib.VariantType("(u)"), 0, 500, None)
+        return True
+    except GLib.Error:
+        return False
+
+
 def kde_idle_ms(bus):
     try:
         secs = bus.call_sync("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver",
@@ -67,14 +80,20 @@ def kde_idle_ms(bus):
 
 
 METHODS = [
+    Method("Wayland (ext-idle-notify)", lambda t, d: d.wayland and t.input_idle(), "wayland"),
     Method("swayidle", lambda t, d: d.wlr and t.has("swayidle"), "process", hint="swayidle"),
     Method("GNOME IdleMonitor", lambda t, d: d.family == "gnome" and
            (t.has_name("org.gnome.Mutter.IdleMonitor") or t.has_name(SHELL_BUS)), "poll"),
-    Method("KDE ScreenSaver", lambda t, d: d.family == "kde" and t.has_name("org.freedesktop.ScreenSaver"),
-           "poll"),
+    Method("KDE ScreenSaver", lambda t, d: d.family == "kde" and
+           t.has_name("org.freedesktop.ScreenSaver") and kde_idle_supported(), "poll"),
     Method("XScreenSaver", lambda t, d: d.x11 or d.xwayland, "poll", hint="libxss1"),
 ]
 FEATURE = ("Inactividad", METHODS)
+
+
+def _wayland_idle():
+    from .wayland_idle import WaylandIdle
+    return WaylandIdle()
 
 
 def poll_step(after, was_idle, idle_ms):
@@ -91,7 +110,7 @@ class IdleWatch:
     """Avisa cuando no hay teclado/ratón durante `after` segundos y cuando vuelve."""
 
     def __init__(self, after, on_idle, on_active, tools=None, desktop=None, bus=None, methods=METHODS,
-                 idle_ms=None, clock=time.monotonic, spawn=None, sleep=None, start=True):
+                 idle_ms=None, clock=time.monotonic, spawn=None, sleep=None, start=True, wayland=None):
         self.after, self.on_idle, self.on_active = after, on_idle, on_active
         self.clock, self.sleep, self._spawn = clock, sleep or time.sleep, spawn or _spawn
         self.method = pick(methods, tools or Tools(), desktop or detect(os.environ))
@@ -99,9 +118,13 @@ class IdleWatch:
         self.supported = self.method is not None
         self.error = None if self.supported else "Sin forma de medir inactividad en este escritorio"
         self.proc, self._restart, self._idle = None, False, False
+        self.wayland = None
         self.idle_ms = idle_ms or self._default_idle_ms(bus, desktop)
         if start:
-            if self.mode == "process":
+            if self.mode == "wayland":
+                self.wayland = (wayland or _wayland_idle)()
+                threading.Thread(target=self._wayland_loop, daemon=True).start()
+            elif self.mode == "process":
                 threading.Thread(target=self._loop, daemon=True).start()
             elif self.mode == "poll":
                 threading.Thread(target=self._poll_loop, daemon=True).start()
@@ -127,6 +150,9 @@ class IdleWatch:
     def set_after(self, after):
         """Cambia el umbral: en modo proceso hay que reiniciar swayidle; en sondeo basta con el valor."""
         self.after = after
+        if self.wayland is not None:
+            self.wayland.set_after(after)
+            return
         self._restart = True
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
@@ -149,6 +175,13 @@ class IdleWatch:
             except Exception as e:
                 dbg("presence", e)
             self.sleep(2)
+
+    def _wayland_loop(self):
+        w = self.wayland
+        if w.connect():
+            w.run(self.after, self.on_idle, self.on_active)
+        self.error = w.error
+        self.on_active(time.monotonic())     # sin datos fiables: tratar como si hubiera input
 
     def _loop(self):
         while True:

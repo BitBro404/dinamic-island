@@ -1,4 +1,5 @@
 """Sensor de presencia: bloquear y apagar la pantalla si no hay nadie frente a la cámara."""
+import base64
 import threading
 import time
 
@@ -20,8 +21,10 @@ _ACCENT = {"present": "green", "watching": None, "active": None, "warning": "ora
            "confirm": "blue"}
 
 
-def _identity_text(enrolled, samples):
+def _identity_text(enrolled, samples, recognize=True):
     """Resumen de la galería; `samples` excluye la plantilla ancla."""
+    if enrolled and not recognize:
+        return "Reconocimiento apagado: cualquier cara cuenta como presente · tu rostro sigue guardado", True
     if not enrolled:
         return "Sin rostro registrado: cualquier cara cuenta como presente", False
     return f"Rostro registrado · {samples} muestra" + ("s" if samples != 1 else ""), True
@@ -36,17 +39,19 @@ def _identity_hint(state):
 
 
 def _frame_pixbuf(frame):
-    """Imagen de la revisión en memoria; nunca se escribe en disco. Foto inválida → None."""
-    if frame is None:
+    """Miniatura que mandó el worker de cámara (RGB en RAM); nunca se escribe en disco.
+    Sin miniatura o con datos inválidos → None. La isla nunca recibe la imagen completa."""
+    thumb = getattr(frame, "thumb", None)
+    if not isinstance(thumb, dict):
         return None
     try:
-        import cv2
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        h, w, _ch = rgb.shape
-        return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgb.tobytes()),
-                                               GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
-    except Exception:
+        w, h = int(thumb["w"]), int(thumb["h"])
+        rgb = base64.b64decode(thumb["rgb"], validate=True)
+    except (KeyError, TypeError, ValueError):
         return None
+    if w <= 0 or h <= 0 or len(rgb) != w * h * 3:
+        return None
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgb), GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
 
 
 class PresencePage(Page):
@@ -105,6 +110,12 @@ class PresencePage(Page):
         box.pack_start(acts, False, False, 0)
 
         box.pack_start(label("IDENTIDAD", "section"), False, False, 0)
+        row = Gtk.Box(spacing=10)
+        row.pack_start(label("Reconocer mi rostro"), True, True, 0)
+        self.pr_identity = self._switch(lambda on: p.set_conf("identity", on))
+        self.pr_identity.set_valign(Gtk.Align.CENTER)
+        row.pack_end(self.pr_identity, False, False, 0)
+        box.pack_start(row, False, False, 0)
         self.pr_enrolled = label("", "dim small", lines=2)
         box.pack_start(self.pr_enrolled, False, False, 0)
         ident = Gtk.Box(spacing=6, homogeneous=True)
@@ -208,7 +219,9 @@ class PresencePage(Page):
 
         gallery = getattr(p, "gallery", None)
         templates = len(gallery.templates) if gallery else 0
-        text, can_clear = _identity_text(bool(templates), max(0, templates - 1))
+        recognize = conf.get("identity", True)
+        self._set_switch(self.pr_identity, recognize)
+        text, can_clear = _identity_text(bool(templates), max(0, templates - 1), recognize)
         self.pr_enrolled.set_text(text)
         self.pr_clear.set_visible(can_clear)
         prompt = getattr(p, "pending_prompt", None)

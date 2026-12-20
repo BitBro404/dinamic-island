@@ -50,6 +50,9 @@ class PaintMixin:
         if any(self.pad):
             self._draw_card_back(cr, w, h)
             return False
+        if self.view == "tab" and not self.pending:
+            self._draw_tab(cr, w, h)
+            return False
         if self.bubbles and self._bub_ext:
             self._draw_bubbles(cr, w, h)
             if self.vertical:
@@ -73,6 +76,28 @@ class PaintMixin:
             cr.set_line_width(1)
         cr.stroke()
         return False
+
+    def _draw_tab(self, cr, w, h):
+        """Lengüeta de la isla escondida: sale del borde de la pantalla (esquinas rectas de ese lado) con
+        una raya clara al centro; roja si hay avisos sin leer."""
+        edge = self.core.dock["edge"]
+        r = min(w, h) / 2
+        cr.set_source_rgb(0, 0, 0)
+        self._rrect(cr, 0, 0, w, h, r)
+        cr.fill()
+        cr.rectangle(*{"top": (0, 0, w, h / 2), "bottom": (0, h / 2, w, h / 2),
+                       "left": (0, 0, w / 2, h), "right": (w / 2, 0, w / 2, h)}[edge])
+        cr.fill()
+        cr.set_source_rgba(*((1.0, 0.27, 0.23, 0.95) if self._tab_dot else (1, 1, 1, 0.5)))
+        cr.set_line_width(2)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        if w >= h:
+            cr.move_to(w / 2 - 18, h / 2)
+            cr.line_to(w / 2 + 18, h / 2)
+        else:
+            cr.move_to(w / 2, h / 2 - 18)
+            cr.line_to(w / 2, h / 2 + 18)
+        cr.stroke()
 
     @staticmethod
     def _rrect(cr, x, y, w, h, r):

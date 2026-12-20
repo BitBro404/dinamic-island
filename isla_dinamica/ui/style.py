@@ -22,6 +22,14 @@ BUB_MAX = 2       # burbujas como máximo
 DRAG_MIN = 8      # píxeles que hay que mover el ratón para empezar a arrastrar
 
 
+TAB_LEN, TAB_THICK = 150, 8      # pestaña en reposo: largo y grosor
+HOVER_DELAY = 80                 # ms con el ratón encima antes de expandir
+
+
+# páginas por las que pasa la rueda del ratón, en orden
+TABS_ORDER = ("home", "weather", "notifs", "ms", "github", "wifi", "bt", "pomo", "timer")
+
+
 CSS = b"""
 window { background: transparent; }
 * { color: #f5f5f7; font-family: "Inter", "Cantarell", sans-serif; }

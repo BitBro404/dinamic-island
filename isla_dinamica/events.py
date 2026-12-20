@@ -27,12 +27,12 @@ class EventRouter:
         self._rain_warned = None      # última lluvia avisada («AAAA-MM-DD HH:MM»): no repetir
 
     def volume(self, v, muted):
-        self.show(1.8, kind="volume", value=v, muted=muted)
+        self.show(1.8, cat="user", kind="volume", value=v, muted=muted)
 
     def battery(self, kind, pct):
         if kind == "low":
             self.play("dialog-warning.oga", "bell.oga")
-            self.show(12.0, kind="card", icon="battery-caution-symbolic", app="Batería",
+            self.show(12.0, cat="system", kind="card", icon="battery-caution-symbolic", app="Batería",
                       title=f"Batería baja · {pct:.0f} %",
                       body="Conecta el cargador para no perder tu trabajo.", action=None)
             return
@@ -46,7 +46,7 @@ class EventRouter:
             else:
                 title = "Carga completa · 100 %"
                 body = "Ya puedes desconectar el cargador."
-            self.show(10.0, kind="card", icon="battery-full-charged-symbolic", app="Batería",
+            self.show(10.0, cat="system", kind="card", icon="battery-full-charged-symbolic", app="Batería",
                       title=title, body=body, action=None)
             return
         txt, acc, ic = {
@@ -57,7 +57,7 @@ class EventRouter:
         right = f"{pct:.0f}%"
         if kind == "charging" and self.core.charge_limit.enabled:
             right += f" · hasta {self.core.charge_limit.end}%"
-        self.show(4.5, kind="pill", icon=ic, accent=acc, text=txt, right=right, right_accent=acc)
+        self.show(4.5, cat="system", kind="pill", icon=ic, accent=acc, text=txt, right=right, right_accent=acc)
 
     def weather(self):
         w = getattr(self.core, "weather", None)    # el primer aviso llega antes de que exista core.weather
@@ -76,10 +76,10 @@ class EventRouter:
     def privacy(self, kind, apps):
         who = ", ".join(apps)
         if kind == "cam":
-            self.show(3.5, kind="pill", icon="camera-web-symbolic", accent="green",
+            self.show(3.5, cat="system", kind="pill", icon="camera-web-symbolic", accent="green",
                       text=f"{who} está usando la cámara")
         else:
-            self.show(3.5, kind="pill", icon="audio-input-microphone-symbolic", accent="orange",
+            self.show(3.5, cat="system", kind="pill", icon="audio-input-microphone-symbolic", accent="orange",
                       text=f"{who} está usando el micrófono")
 
     def git(self, kind, s):
@@ -129,26 +129,26 @@ class EventRouter:
 
     def net(self, kind, name):
         if kind == "vpn_on":
-            self.show(3.0, kind="pill", icon="network-vpn-symbolic", accent="blue", text=f"VPN conectada · {name}")
+            self.show(3.0, cat="system", kind="pill", icon="network-vpn-symbolic", accent="blue", text=f"VPN conectada · {name}")
         elif kind == "vpn_off":
-            self.show(4.0, kind="pill", icon="network-vpn-symbolic", accent="orange",
+            self.show(4.0, cat="system", kind="pill", icon="network-vpn-symbolic", accent="orange",
                       text=f"VPN desconectada · {name}")
         elif kind == "offline":
-            self.show(6.0, kind="pill", icon="network-offline-symbolic", accent="red", text="Sin Internet")
+            self.show(6.0, cat="system", kind="pill", icon="network-offline-symbolic", accent="red", text="Sin Internet")
         else:
-            self.show(3.0, kind="pill", icon="network-transmit-receive-symbolic", accent="green",
+            self.show(3.0, cat="system", kind="pill", icon="network-transmit-receive-symbolic", accent="green",
                       text="Internet de vuelta")
 
     def sysmon(self, kind, name, value):
         if kind == "cpu":
-            self.show(6.0, kind="pill", icon="utilities-system-monitor-symbolic", accent="orange",
+            self.show(6.0, cat="system", kind="pill", icon="utilities-system-monitor-symbolic", accent="orange",
                       text=f"{name} usa mucha CPU", right=f"{value:.0f}%", right_accent="orange")
         elif kind == "ram":
-            self.show(6.0, kind="pill", icon="dialog-warning-symbolic", accent="red",
+            self.show(6.0, cat="system", kind="pill", icon="dialog-warning-symbolic", accent="red",
                       text="Queda poca memoria" + (f" · {name}" if name else ""),
                       right=f"{value:.0f}% libre", right_accent="red")
         else:
-            self.show(6.0, kind="pill", icon="dialog-warning-symbolic", accent="red",
+            self.show(6.0, cat="system", kind="pill", icon="dialog-warning-symbolic", accent="red",
                       text="La CPU está muy caliente", right=f"{value:.0f}°", right_accent="red")
 
     def server(self, kind, s):
@@ -211,19 +211,19 @@ class EventRouter:
                             f"{'Aprobada' if good else 'Piden cambios'} · {ref}", p.get("title", ""), action=go)
 
     def bt_connect(self, name, connected, ic):
-        self.show(4.0, kind="pill", icon=ic, accent="blue" if connected else None,
+        self.show(4.0, cat="system", kind="pill", icon=ic, accent="blue" if connected else None,
                   text=name, right="Conectado" if connected else "Desconectado",
                   right_accent="blue" if connected else None)
 
     def drive(self, kind, name, vol):
         if kind == "usb":
-            self.show(7.0, kind="card", icon="media-removable-symbolic", app="Medio extraíble",
+            self.show(7.0, cat="system", kind="card", icon="media-removable-symbolic", app="Medio extraíble",
                       title=name, body="Haz clic para abrirlo", action=lambda: self.core.drives.open(vol))
         elif kind == "ejected":
-            self.show(3.0, kind="pill", icon="media-eject-symbolic", accent="green",
+            self.show(3.0, cat="system", kind="pill", icon="media-eject-symbolic", accent="green",
                       text=f"Ya puedes retirar {name}")
         else:
-            self.show(3.5, kind="pill", icon="dialog-warning-symbolic", accent="red", text=name)
+            self.show(3.5, cat="system", kind="pill", icon="dialog-warning-symbolic", accent="red", text=name)
 
     def pomo_end(self, prev, nxt):
         self.play("complete.oga", "alarm-clock-elapsed.oga")
