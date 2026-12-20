@@ -55,6 +55,13 @@ class ActivitiesTest(unittest.TestCase):
         self.assertAlmostEqual(next(a for a in acts if a["key"] == "pomo")["progress"], 0.5)
         self.assertAlmostEqual(next(a for a in acts if a["key"] == "timer")["progress"], 0.5)
 
+    def test_music_progress_needs_a_known_length(self):
+        def ring(**m):
+            return activities(core(), {"title": "t", **m}, True, None, now=0, wall=0)[0]["progress"]
+        self.assertAlmostEqual(ring(position=30, length=120), 0.25)
+        self.assertEqual(ring(position=130, length=120), 1.0)
+        self.assertIsNone(ring(position=30, length=0))
+
     def test_features_off_hide_activities(self):
         c = core((), audio=NS(call="Meet", call_since=0, audible=True, outputs=["x"]),
                  deploys=NS(active=lambda: [{"name": "api", "env": "qa"}]), presence=NS(state="present"))

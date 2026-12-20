@@ -39,6 +39,11 @@ def fecha():
     return f"{DIAS[t.tm_wday].capitalize()} {t.tm_mday} de {MESES[t.tm_mon - 1]}"
 
 
+def fecha_corta():
+    t = time.localtime()
+    return f"{DIAS[t.tm_wday][:3]} {t.tm_mday} {MESES[t.tm_mon - 1][:3]}"
+
+
 def bat_icon(pct, charging):
     lvl = "full" if pct > 85 else "good" if pct > 50 else "low" if pct > 20 else "caution"
     return f"battery-{lvl}{'-charging' if charging else ''}-symbolic"

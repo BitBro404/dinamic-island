@@ -7,37 +7,35 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from isla_dinamica.ui.pill import PILL_ORDER, PillState, pick_pill  # noqa: E402
 
-ALL_ON = PillState(alert=True, card_hold=True, hover=True, presence_warning=True, event=True,
-                   activities={"call", "reminder", "deploy", "download", "audio"}, playing=True,
-                   pomodoro=True, recording=True, timer=True)
+ALL_ON = PillState(alert=True, card_hold=True, hover=True, look="me", presence_warning=True, event=True,
+                   event_tab=True, peek=True, tab=True)
 
 
 class PillPriorityTest(unittest.TestCase):
     def test_full_order(self):
         """Quitando cada vez lo que gana, sale el orden completo documentado."""
-        expected = ["alert", "card_hold", "expanded", "presence", "event", "call", "media", "pomodoro",
-                    "recording", "reminder", "deploy", "download", "audio", "timer", "idle"]
+        expected = ["alert", "card_hold", "expanded", "look", "presence", "event", "media", "tab", "idle"]
         self.assertEqual([k for k, _ in PILL_ORDER], expected)
-        off = {"alert": dict(alert=False), "card_hold": dict(card_hold=False), "expanded": dict(hover=False),
-               "presence": dict(presence_warning=False), "event": dict(event=False), "media": dict(playing=False),
-               "pomodoro": dict(pomodoro=False), "recording": dict(recording=False), "timer": dict(timer=False)}
+        off = {"expanded": "hover", "presence": "presence_warning", "media": "peek"}
         st, seen = ALL_ON, []
         while True:
             k = pick_pill(st)
             seen.append(k)
             if k == "idle":
                 break
-            if k in off:
-                st = st._replace(**off[k])
-            else:
-                st = st._replace(activities=st.activities - {k})
+            st = st._replace(**{off.get(k, k): False})
         self.assertEqual(seen, expected)
 
     def test_nothing_active_is_idle(self):
         self.assertEqual(pick_pill(PillState()), "idle")
 
-    def test_call_beats_music(self):
-        self.assertEqual(pick_pill(PillState(playing=True, activities={"call"})), "call")
+    def test_activities_never_cover_the_clock(self):
+        self.assertEqual(pick_pill(PillState(playing=True, activities={"call", "download", "timer"})), "idle")
+
+    def test_hidden_tab_shows_up_with_music_or_calls(self):
+        self.assertEqual(pick_pill(PillState(tab=True)), "tab")
+        self.assertEqual(pick_pill(PillState(tab=True, playing=True)), "idle")
+        self.assertEqual(pick_pill(PillState(tab=True, activities={"call"})), "idle")
 
     def test_presence_countdown_beats_events(self):
         self.assertEqual(pick_pill(PillState(event=True, presence_warning=True, playing=True)), "presence")

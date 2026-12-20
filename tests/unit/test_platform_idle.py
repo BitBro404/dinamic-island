@@ -16,9 +16,10 @@ POLL = [Method("sondeo", lambda t, d: True, "poll")]
 
 
 class IdleTest(unittest.TestCase):
-    def test_swayidle_is_first_on_wlroots(self):
-        t = Tools(which=lambda c: c if c == "swayidle" else None)
-        self.assertEqual([m.name for m in METHODS if m.ok(t, WLR)][0], "swayidle")
+    def test_swayidle_follows_the_native_method_on_wlroots(self):
+        t = Tools(which=lambda c: c if c == "swayidle" else None, input_idle=lambda: True)
+        self.assertEqual([m.name for m in METHODS if m.ok(t, WLR)][:2],
+                         ["Wayland (ext-idle-notify)", "swayidle"])
 
     def test_x11_uses_polling(self):
         t = Tools(which=lambda c: None)

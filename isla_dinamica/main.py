@@ -6,13 +6,12 @@
 import os
 import sys
 
-from gi.repository import Gdk, Gtk
+from gi.repository import Gtk
 
 from .platform import shell
 from .platform.desktop import detect
 from .platform.placement import choose_backend
 from .ui.placement import layer_shell_supported
-from .ui.style import CSS
 
 
 def window_backend(desktop):
@@ -46,14 +45,9 @@ def main():
     app = Gtk.Application(application_id="cl.luis.IslaDinamica")
     state = {}
 
-    prov = Gtk.CssProvider()
-    prov.load_from_data(CSS)
-
     def activate(a):
         if "core" in state:
             return
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
-                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         a.hold()
         state["core"] = Core(a, desktop, backend)
     app.connect("activate", activate)
