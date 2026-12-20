@@ -13,7 +13,7 @@ from .services.agentproc import AGENTS
 from .services.downloads import fmt_size
 from .services.fx import cop
 from .services.pomodoro import Pomodoro
-from .util.fmt import bat_icon, hm
+from .util.fmt import bat_icon, fmt_secs, hm
 from .util.links import GITHUB_APP
 from .util.proc import open_uri, play_sound
 from .util.safety import open_web, safe_to_open
@@ -107,6 +107,35 @@ class EventRouter:
                   title=f"{name} · {lim['used_percent']:.0f} % de la sesión usado",
                   body=f"Te queda {max(0, 100 - lim['used_percent']):.0f} %."
                        + (f" Se reinicia a las {hm(reset)}." if reset else ""), action=None)
+
+    def agent_wait(self, w):
+        """Un agente terminó su turno o espera una respuesta."""
+        name, ic, _exes = AGENTS[w["agent"]]
+        ask = w["why"] == "ask"
+        if ask:
+            self.play("message-new-instant.oga", "bell.oga")
+        self.show(8.0 if ask else 4.0, cat="agent", kind="card", icon=ic, app=name, accent="orange" if ask else "green",
+                  title="Te está esperando" if ask else "Terminó", body=w["name"], action=self.core.go_agent)
+
+    def ci(self, slug, branch, it):
+        """Terminó el CI de la rama actual de un proyecto."""
+        bad = it["failed"] or {}
+        where = f"{slug.split('/')[-1]} · {branch}"
+        if it["state"] == "SUCCESS":
+            self.show(4.0, cat="github", kind="pill", icon="emblem-ok-symbolic", accent="green", text=f"CI pasó · {where}")
+            return
+        self.play("dialog-warning.oga", "bell.oga")
+        url = bad.get("url") or it["url"]
+        self.core.alert("GitHub · CI", "dialog-error-symbolic", f"CI falló · {where}",
+                        bad.get("check", "") + (f" · paso «{bad['step']}»" if bad.get("step") else ""),
+                        action=lambda: self.core.open_github(url))
+
+    def long_command(self, name, rc, secs):
+        """Terminó una orden larga de la terminal."""
+        self.play("complete.oga" if rc == 0 else "dialog-warning.oga", "bell.oga")
+        self.show(6.0 if rc == 0 else 10.0, cat="user", kind="pill",
+                  icon="emblem-ok-symbolic" if rc == 0 else "dialog-error-symbolic", accent="green" if rc == 0 else "red",
+                  text=name if rc == 0 else f"{name} · falló ({rc})", right=fmt_secs(secs))
 
     def reminder(self, r, late=False):
         if not self.core.feature("reminders"):
@@ -223,7 +252,7 @@ class EventRouter:
             self.core.alert("GitHub · Revisión pedida", GITHUB_APP, p["title"], f"{ref} · {p['author']}", action=go)
         elif kind == "merged":
             self.core.alert("GitHub · PR fusionada", GITHUB_APP, p["title"], ref, action=go)
-        elif kind == "ci":
+        elif kind == "ci" and not self.core.ci.told(p["repo"]):
             good = p["ci"] == "SUCCESS"
             self.core.alert("GitHub · CI", "emblem-ok-symbolic" if good else "dialog-error-symbolic",
                             f"CI {'pasó' if good else 'falló'} · {ref}", p.get("title", ""), action=go,

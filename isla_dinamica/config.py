@@ -30,7 +30,7 @@ DEFAULTS = {"city": None,
 
 
 # funciones que vienen apagadas hasta que el usuario las encienda (el resto viene encendido)
-FEATURE_DEFAULTS = {"presence": False, "tab_hide": False}
+FEATURE_DEFAULTS = {"presence": False, "tab_hide": False, "long_cmd": False}
 
 
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")      # nombre de usuario de GitHub

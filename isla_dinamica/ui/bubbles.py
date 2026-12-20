@@ -82,6 +82,13 @@ def activities(c, m, playing, timer_left, now=None, wall=None):
     if au and au.call:
         acts.append({"key": "call", "label": "Llamada", "icon": "call-start-symbolic", "accent": "green",
                      "page": "home", "tip": f"{au.call} · {fmt_secs(now - au.call_since)}"})
+    waiting = list(c.agent_wait.waiting.values()) if c.feature("agent_wait") else []
+    for key in dict.fromkeys(w["agent"] for w in waiting):
+        mine = [w for w in waiting if w["agent"] == key]
+        ask = any(w["why"] == "ask" for w in mine)
+        acts.append({"key": "wait-" + key, "label": AGENTS[key][0], "icon": AGENTS[key][1], "page": "agents",
+                     "accent": "orange" if ask else "green", "progress": 1.0, "action": c.go_agent,
+                     "tip": ("te está esperando" if ask else "terminó") + "".join(f" · {w['name']}" for w in mine if w["name"])})
     if playing:
         acts.append({"key": "media", "label": "Música", "icon": "audio-x-generic-symbolic", "accent": "green",
                      "page": "home", "art": c.art,
@@ -123,7 +130,12 @@ def activities(c, m, playing, timer_left, now=None, wall=None):
         acts.append({"key": "timer", "label": "Temporizador", "icon": "alarm-symbolic", "accent": "orange",
                      "page": "timer", "progress": 1 - timer_left / max(1, c.timer_total),
                      "tip": fmt_secs(timer_left)})
-    for key in c.agents.running if c.feature("agents") else ():
+    for (slug, branch), it in c.ci.active() if c.feature("ci") else ():
+        acts.append({"key": f"ci-{slug}", "label": "CI", "icon": "emblem-synchronizing-symbolic", "accent": "orange",
+                     "page": "github", "progress": it["done"] / it["total"],
+                     "tip": f"{slug.split('/')[-1]} · {branch} · {it['done']} de {it['total']}"})
+    busy = {w["agent"] for w in waiting}          # ya tienen su burbuja de espera
+    for key in [k for k in c.agents.running if k not in busy] if c.feature("agents") else ():
         name, ic, _exes = AGENTS[key]
         lim = session_limit(c.agents.data.get(key + "_limits"), wall)
         used = lim["used_percent"] if lim else None

@@ -83,6 +83,8 @@ Cada función aprobada lleva su interruptor en la página de funciones que ya ex
 6. **Cambio de contexto**: rama, cambios sin commit y PR del proyecto enfocado.
 7. **Portapapeles dev**: formatear JSON, decodificar JWT/Base64, convertir timestamps, todo local.
 
+**Hechas 1, 2 y 3 (2026-12-20)**; 4–7 sin empezar.
+
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 
 ## Verificación

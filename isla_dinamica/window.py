@@ -276,6 +276,9 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         if value and bubble is not None:
             if not 0 <= bubble < len(self.bubbles):
                 return False
+            if self.bubbles[bubble].get("action"):
+                self.bubbles[bubble]["action"]()
+                return False
             self.page = self.bubbles[bubble]["page"]
             self._nav_t = time.monotonic()
             self._opened(self.page)
