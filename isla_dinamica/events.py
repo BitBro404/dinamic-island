@@ -162,6 +162,18 @@ class EventRouter:
             self.show(6.0, cat="system", kind="pill", icon="dialog-warning-symbolic", accent="red",
                       text="La CPU está muy caliente", right=f"{value:.0f}°", right_accent="red")
 
+    def memory(self, freed, apps, swap_full, used, top):
+        """Resultado del alivio de memoria al 90 % (services/memrelief.py)."""
+        big = "Lo que más ocupa: " + ", ".join(f"{n} {fmt_size(b)}" for n, b in top) + "."
+        if freed >= 50 << 20:
+            title = f"Memoria liberada · {fmt_size(freed)}"
+            body = f"Pasó a swap lo que no usaban: {', '.join(apps)}. {big}"
+        else:
+            title = f"Memoria al {used:.0f} %"
+            body = ("La swap está casi llena o no hay. " if swap_full else "No había apps en reposo que aliviar. ") + big
+        self.show(10.0, cat="system", kind="card", icon="utilities-system-monitor-symbolic", app="Memoria",
+                  title=title, body=body, action=None)
+
     def server(self, kind, s):
         where = f"{s['name']} · :{s['port']}" if s.get("port") else s["name"]
         if kind == "up":

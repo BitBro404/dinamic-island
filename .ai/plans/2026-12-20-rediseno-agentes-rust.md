@@ -52,10 +52,10 @@ VS Code no tiene cuota propia: solo se detecta.
 El TRIM es de discos SSD; aquí se trata de liberar RAM. Vaciar la caché no ayuda: Linux ya la cuenta como
 disponible y la suelta sola; borrarla obliga a releer del disco.
 
-- [ ] 3.1 Disparo: `MemAvailable` < 10 % sostenido 15 s.
-- [ ] 3.2 Acción: `memory.reclaim` sobre apps del usuario en segundo plano, sin root. Mueve a swap lo que no se usa.
-- [ ] 3.3 Frenos: máximo una vez cada 10 min; no actuar con swap > 80 %; nunca cerrar procesos.
-- [ ] 3.4 Aviso con lo liberado y las apps que más consumen.
+- [x] 3.1 Disparo: `MemAvailable` < 10 % sostenido 15 s.
+- [x] 3.2 Acción: `memory.reclaim` sobre apps del usuario en segundo plano, sin root. Mueve a swap lo que no se usa.
+- [x] 3.3 Frenos: máximo una vez cada 10 min; no actuar con swap > 80 %; nunca cerrar procesos.
+- [x] 3.4 Aviso con lo liberado y las apps que más consumen.
 
 Riesgo: tirón breve al volver a una app movida a swap. Debe medirse antes de activarlo por defecto.
 

@@ -16,6 +16,7 @@ from .services.ghaccounts import Accounts
 from .services.github import GitHub
 from .services.gitwatch import GitWatch
 from .services.lockguard import LockGuard, watch_session_lock
+from .services.memrelief import MemRelief
 from .services.media import Media, Volume
 from .services.microsoft import clean_body, ms_kind
 from .services.netmon import NetMon
@@ -108,6 +109,7 @@ class Core:
         self.agents = Agents(lambda: self.changed("agents"), on_warn=self.events.agent_quota,
                              enabled=lambda: self.feature("agents"))
         self.agents.start()
+        self.memrelief = MemRelief(self.events.memory, lambda: self.feature("mem_relief")).start()
         self.sysmon = SysMon(lambda: self.changed("sysmon"), self.events.sysmon, lambda: self.feature("sysmon"))
         self.servers = Servers(lambda: self.changed("servers"), self.events.server, lambda: self.feature("servers"),
                                recent=lambda: self.config.data["servers_recent"],
