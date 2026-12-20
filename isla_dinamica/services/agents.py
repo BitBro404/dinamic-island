@@ -1,4 +1,4 @@
-"""Consumo de los agentes de código del día, leído de sus propios archivos locales (solo lectura).
+"""Consumo de los agentes de código (hoy, 7 y 30 días), leído de sus propios archivos locales (solo lectura).
 
 - Claude Code: ~/.claude/projects/**/*.jsonl (mensajes «assistant» con `usage`; un mismo mensaje se
   repite en varias líneas, una por bloque: se cuenta una vez por `message.id`). La cuota del plan
@@ -8,9 +8,9 @@
   `rate_limits`, que a veces viene vacío: se guarda el último con datos).
 - OpenCode: ~/.local/share/opencode/opencode.db (SQLite; `session_message.data.tokens`).
 
-La cuota también se pide en vivo a cada servicio (ver quota_live), cada 30 min o al refrescar; si falla
-se usa la guardada. Nada se escribe. Claude y Codex se leen de forma incremental (desde el último byte
-leído de cada archivo modificado hoy), así refrescar cuesta poco aunque las carpetas pesen cientos de MB.
+La cuota también se pide en vivo a cada servicio (ver quota_live), cada 5 min con un agente en
+marcha, cada 30 min si no, o al refrescar; si falla se usa la última conocida. Nada se escribe. Claude y Codex se leen de forma incremental (desde el último byte
+leído de cada archivo modificado en 30 días), así refrescar cuesta poco aunque las carpetas pesen cientos de MB.
 """
 import glob
 import json
@@ -18,11 +18,11 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from gi.repository import GLib
 
-from . import quota_live
+from . import agentproc, quota_live
 
 CLAUDE_DIR = os.path.expanduser("~/.claude/projects")
 CODEX_DIR = os.path.expanduser("~/.codex/sessions")
@@ -30,6 +30,10 @@ OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
 CLAUDE_JSON = os.path.expanduser("~/.claude.json")
 CLAUDE_WINDOWS = (("five_hour", 300), ("seven_day", 10080))
 LIVE_EVERY = 1800      # segundos entre consultas de la cuota en vivo
+LIVE_BUSY = 300        # lo mismo con un agente en marcha
+SCAN_EVERY = 10        # segundos entre miradas a los procesos
+WARN_AT = 80           # % usado de la sesión que dispara el aviso
+SESSION_MAX = 1440     # minutos: una ventana más larga no es una «sesión»
 LIMIT_FILES = 30       # sesiones de Codex que se miran, como mucho, buscando la última cuota
 
 
@@ -39,6 +43,17 @@ def _now():
 
 def _midnight(now):
     return now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _month_start(now):
+    """Comienzo de los últimos 30 días, hoy incluido."""
+    return _midnight(now - timedelta(days=29))
+
+
+def _periods(days, now):
+    """Tokens de los últimos 7 y 30 días a partir de {fecha: tokens}."""
+    first = (now - timedelta(days=6)).date()
+    return {"week": sum(n for d, n in days.items() if d >= first), "month": sum(days.values())}
 
 
 def _ts(value):
@@ -62,7 +77,7 @@ def fmt_tokens(n):
 
 
 class _IncrementalJsonl:
-    """Lee JSONL de forma incremental: cada vez solo lo que se añadió a los archivos modificados hoy."""
+    """Lee JSONL de forma incremental: cada vez solo lo que se añadió a los archivos modificados en 30 días."""
     PATTERN = "**/*.jsonl"
     NEEDLES = (b"",)            # solo se decodifican las líneas que contienen alguno de estos trozos
     BLOCK = 1 << 20
@@ -73,7 +88,7 @@ class _IncrementalJsonl:
         self._reset(None)
 
     def _reset(self, day):
-        self._day, self._files, self.usage = day, {}, _empty()
+        self._day, self._files, self.usage, self.days = day, {}, _empty(), {}
         self._last_model_ts = float("-inf")
 
     def _scan(self):
@@ -84,12 +99,13 @@ class _IncrementalJsonl:
         start = _midnight(now)
         if self._day != start:
             self._reset(start)
+        since = _month_start(now)
         for path in glob.glob(os.path.join(self.root, self.PATTERN), recursive=True):
             try:
                 st = os.stat(path)
             except OSError:
                 continue
-            if st.st_mtime < start:
+            if st.st_mtime < since:
                 continue
             off = self._files.get(path, (0,))[0]
             if st.st_size < off:
@@ -130,8 +146,17 @@ class _IncrementalJsonl:
         if model and ts >= self._last_model_ts:
             self.usage["model"], self._last_model_ts = model, ts
 
+    def _add(self, ts, start, inp, out, cache):
+        """Suma un mensaje a su día y, si es de hoy, al detalle de hoy."""
+        day = datetime.fromtimestamp(ts).date()
+        self.days[day] = self.days.get(day, 0) + inp + out + cache
+        if ts >= start:
+            for key, n in (("input", inp), ("output", out), ("cache", cache), ("tokens", inp + out + cache)):
+                self.usage[key] += n
+
     def today(self):
-        return dict(self.usage) if self._scan() else None
+        """Detalle de hoy más los tokens de 7 y 30 días («week», «month»); None sin carpeta."""
+        return {**self.usage, **_periods(self.days, self.now())} if self._scan() else None
 
 
 class ClaudeReader(_IncrementalJsonl):
@@ -147,17 +172,14 @@ class ClaudeReader(_IncrementalJsonl):
         msg = d.get("message") or {}
         ts = _ts(d.get("timestamp"))
         mid, u = msg.get("id"), msg.get("usage")
-        if ts is None or ts < start or not isinstance(u, dict) or mid in self._seen:
+        if ts is None or ts < _month_start(self.now()) or not isinstance(u, dict) or mid in self._seen:
             return
         self._seen.add(mid)
         inp, out = int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
         cache = int(u.get("cache_creation_input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
-        us = self.usage
-        us["input"] += inp
-        us["output"] += out
-        us["cache"] += cache
-        us["tokens"] += inp + out + cache
-        self._model(msg.get("model"), ts)
+        self._add(ts, start, inp, out, cache)
+        if ts >= start:
+            self._model(msg.get("model"), ts)
 
 
 class CodexReader(_IncrementalJsonl):
@@ -184,16 +206,12 @@ class CodexReader(_IncrementalJsonl):
         self._keep_limits(p.get("rate_limits"), ts)
         info = p.get("info") or {}
         u = info.get("last_token_usage")
-        if ts < start or not isinstance(u, dict):
+        if ts < _month_start(self.now()) or not isinstance(u, dict):
             return
         cached = int(u.get("cached_input_tokens") or 0)
         inp = max(0, int(u.get("input_tokens") or 0) - cached)
         out = int(u.get("output_tokens") or 0)
-        us = self.usage
-        us["input"] += inp
-        us["cache"] += cached
-        us["output"] += out
-        us["tokens"] += inp + cached + out
+        self._add(ts, start, inp, out, cached)
 
     def limits(self):
         """Última cuota conocida {"primary", "secondary"} (used_percent, window_minutes, resets_at) o None."""
@@ -221,10 +239,10 @@ class CodexReader(_IncrementalJsonl):
 
 
 def opencode_today(path=OPENCODE_DB, now=_now):
-    """Consumo de hoy en OpenCode, o None si no hay base de datos."""
+    """Consumo de OpenCode (hoy, 7 y 30 días), o None si no hay base de datos."""
     if not os.path.exists(path):
         return None
-    start_ms = int(_midnight(now()) * 1000)
+    start_ms, days = int(_midnight(now()) * 1000), {}
     try:
         db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
     except sqlite3.Error:
@@ -235,16 +253,20 @@ def opencode_today(path=OPENCODE_DB, now=_now):
             "select json_extract(data, '$.tokens.input'), json_extract(data, '$.tokens.output'), "
             "json_extract(data, '$.tokens.reasoning'), json_extract(data, '$.tokens.cache.read'), "
             "json_extract(data, '$.tokens.cache.write'), json_extract(data, '$.cost'), "
-            "json_extract(data, '$.model.id') from session_message "
+            "json_extract(data, '$.model.id'), time_created from session_message "
             "where type in ('assistant', 'compaction') and time_created >= ? order by time_created",
-            (start_ms,)).fetchall()
+            (int(_month_start(now()) * 1000),)).fetchall()
     except sqlite3.Error:
         return None
     finally:
         db.close()
-    for inp, out, reas, cr, cw, cost, model in rows:
+    for inp, out, reas, cr, cw, cost, model, created in rows:
         inp, out = int(inp or 0), int(out or 0) + int(reas or 0)
         cache = int(cr or 0) + int(cw or 0)
+        day = datetime.fromtimestamp(created / 1000).date()
+        days[day] = days.get(day, 0) + inp + out + cache
+        if created < start_ms:
+            continue
         us["input"] += inp
         us["output"] += out
         us["cache"] += cache
@@ -252,7 +274,7 @@ def opencode_today(path=OPENCODE_DB, now=_now):
         us["cost"] += float(cost or 0)
         if model:
             us["model"] = model
-    return us
+    return {**us, **_periods(days, now())}
 
 
 def claude_limits(path=CLAUDE_JSON):
@@ -295,11 +317,37 @@ def remaining(lim, now_ts):
     return {"left": left, "expired": False, "per_day": per_day, "days": days}
 
 
+def session_limit(limits, now_ts):
+    """La ventana de sesión vigente (la más corta, de un día como mucho) de las cuotas de un agente, o None."""
+    lims = [x for x in (limits or {}).values() if isinstance(x, dict) and 0 < (x.get("window_minutes") or 0) <= SESSION_MAX
+            and not remaining(x, now_ts)["expired"]]
+    return min(lims, key=lambda x: x["window_minutes"], default=None)
+
+
+def due_warnings(data, warned, now_ts):
+    """[(agente, ventana)] que acaban de llegar al WARN_AT %. `warned` (agente → reinicio de la ventana ya
+    avisada) se actualiza: un aviso por ventana y se rearma al reiniciarse."""
+    out = []
+    for key in ("claude", "codex"):
+        lim = session_limit(data.get(key + "_limits"), now_ts)
+        if lim is None:
+            continue
+        reset = lim.get("resets_at") or 0
+        if lim["used_percent"] < WARN_AT:
+            if not reset:              # sin hora de reinicio, bajar del tope es la única señal de ventana nueva
+                warned.pop(key, None)
+        elif key not in warned or reset > warned[key] + 600:      # la hora puede bailar unos segundos
+            warned[key] = reset
+            out.append((key, lim))
+    return out
+
+
 class Agents:
-    """Instantánea del consumo de hoy por herramienta. `refresh()` lee en otro hilo y avisa con on_change."""
+    """Instantánea del consumo por herramienta y qué agentes están en marcha. `refresh()` lee en otro hilo y avisa con on_change."""
 
     def __init__(self, on_change, claude_dir=CLAUDE_DIR, codex_dir=CODEX_DIR, opencode_db=OPENCODE_DB,
-                 now=_now, post=None, claude_json=CLAUDE_JSON, live=quota_live.fetch_all, clock=time.time):
+                 now=_now, post=None, claude_json=CLAUDE_JSON, live=quota_live.fetch_all, clock=time.time,
+                 on_warn=None, enabled=lambda: True, scan=agentproc.running):
         self.on_change = on_change
         self.post = post or (lambda f: GLib.idle_add(lambda: f() and False))
         self.claude, self.codex = ClaudeReader(claude_dir, now), CodexReader(codex_dir, now)
@@ -307,17 +355,29 @@ class Agents:
         self.data, self.updated = {}, None
         self.live, self.clock, self._live, self._live_ts = live, clock, {}, None
         self._busy = threading.Lock()
+        self.on_warn, self.enabled, self.scan, self.running = on_warn, enabled, scan, []
+        self._warned = {}      # shortcut: se olvida al cerrar la isla; guardarlo si molesta el aviso repetido
 
     def start(self):
-        """Pide la cuota en vivo cada LIVE_EVERY aunque la página esté cerrada."""
-        GLib.timeout_add_seconds(LIVE_EVERY, lambda: self.refresh() or True)
+        """Mira los procesos cada SCAN_EVERY y el consumo cada LIVE_BUSY, aunque la página esté cerrada."""
+        GLib.timeout_add_seconds(SCAN_EVERY, lambda: self.check_running() or True)
+        GLib.timeout_add_seconds(LIVE_BUSY, lambda: self.refresh() or True)
+        self.check_running()
+        self.refresh()
+
+    def check_running(self):
+        now = self.scan() if self.enabled() else []
+        if now != self.running:
+            self.running = now
+            self.on_change()
 
     def _fetch_live(self, online):
-        if online or self._live_ts is None or self.clock() - self._live_ts >= LIVE_EVERY:
-            try:
-                self._live = self.live() or {}
+        every = LIVE_BUSY if {"claude", "codex", "opencode"} & set(self.running) else LIVE_EVERY
+        if online or self._live_ts is None or self.clock() - self._live_ts >= every - 5:
+            try:          # un fallo puntual no borra lo último que se supo
+                self._live = {**self._live, **{k: v for k, v in (self.live() or {}).items() if v}}
             except Exception:
-                self._live = {}
+                pass
             self._live_ts = self.clock()
         return self._live
 
@@ -334,7 +394,15 @@ class Agents:
             self.updated = self.now()
         finally:
             self._busy.release()
-        self.post(self.on_change)
+        self.post(self._publish)
+
+    def _publish(self):
+        for key, lim in due_warnings(self.data, self._warned, self.clock()):
+            if self.on_warn:
+                self.on_warn(key, lim)
+        self.on_change()
 
     def refresh(self, online=False):
+        if not self.enabled():
+            return
         threading.Thread(target=self.refresh_now, args=(online,), daemon=True).start()

@@ -143,6 +143,7 @@ donde puedes activar o desactivar cada función. Los cambios se guardan en
 | **Burbuja Bluetooth** | BlueZ. Muestra junto a la píldora una burbuja redonda para el primer dispositivo conectado (por nombre), con su icono y un anillo con el porcentaje de batería; al pasar el ratón se ve `Nombre · NN%`. Si el dispositivo no reporta batería, se ve solo el nombre. Viene activada. |
 | **Burbuja de tareas** | Si hay más actividades de las que caben (3 burbujas), muestra una cuarta `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
 | **Apariencia** | Nada. En ⋯ → Apariencia eliges el estilo: Muesca, Cristal (por defecto), Aurora o Papel. |
+| **Consumo de agentes** | Una burbuja por agente en marcha (Claude, Codex, OpenCode, Gemini, Cursor, VS Code) con un anillo del uso de su sesión. En DEV → Agentes: tokens de hoy, 7 y 30 días, y cada límite que informe su servicio. Avisa una vez al llegar al 80 % de la sesión de Claude o Codex. La cuota necesita la sesión iniciada en la terminal (`claude` o `codex`); sin ella se ve «sin dato». VS Code, Cursor y Gemini solo se detectan. |
 | **Hora en formato 24 h** | Apágala para ver la hora en 12 h. |
 
 **Burbujas de actividades:** pasar el ratón por una burbuja muestra un tooltip con el nombre de la opción y lo que

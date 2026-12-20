@@ -34,6 +34,12 @@ def label(text="", cls=None, xalign=0.0, ellipsize=True, lines=1):
 # nombres que no están en todos los temas de iconos (Adwaita, Breeze, Papirus…) → otro parecido que casi
 # siempre existe. Sin esto, en un escritorio con otro tema se vería el icono de «imagen rota».
 ICON_FALLBACKS = {
+    "claude-desktop": ("utilities-terminal-symbolic",),
+    "codex": ("utilities-terminal-symbolic",),
+    "opencode": ("utilities-terminal-symbolic",),
+    "gemini": ("utilities-terminal-symbolic",),
+    "cursor": ("text-editor-symbolic",),
+    "vscode": ("visual-studio-code", "text-editor-symbolic"),
     "dark-mode-symbolic": ("weather-clear-night-symbolic",),
     "caffeine-cup-full-symbolic": ("display-brightness-symbolic", "weather-clear-symbolic"),
     "emblem-ok-symbolic": ("object-select-symbolic",),

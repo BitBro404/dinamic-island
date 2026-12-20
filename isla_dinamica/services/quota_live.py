@@ -52,15 +52,18 @@ def _iso_ts(value):
 
 
 def parse_claude(body, now_ts):
-    """Respuesta de /api/oauth/usage → {"five_hour"|"seven_day": lim, "as_of"} o None."""
+    """Respuesta de /api/oauth/usage → {"five_hour"|"seven_day"|"seven_day_<modelo>": lim, "as_of"} o None."""
     if not isinstance(body, dict):
         return None
     out = {}
-    for key, minutes in (("five_hour", 300), ("seven_day", 10080)):
+    for key, minutes in (("five_hour", 300), ("seven_day", 10080), ("seven_day_opus", 10080),
+                         ("seven_day_sonnet", 10080)):
         w = body.get(key)
         if isinstance(w, dict) and w.get("utilization") is not None:
             out[key] = {"used_percent": float(w.get("utilization_precise", w["utilization"])),
                         "window_minutes": minutes, "resets_at": _iso_ts(w.get("resets_at"))}
+            if key not in ("five_hour", "seven_day"):
+                out[key]["name"] = "semanal " + key.removeprefix("seven_day_").capitalize()
     return dict(out, as_of=now_ts) if out else None
 
 
@@ -127,6 +130,8 @@ def _claude_token(cred, now):
 
 
 def claude(cred=CLAUDE_CRED, now=time.time, renew=renew_claude):
+    if not (_load(cred) or {}).get("claudeAiOauth"):
+        return None                   # sin sesión iniciada en la terminal no hay nada que renovar
     tok = _claude_token(cred, now)
     if tok is None and renew():
         tok = _claude_token(cred, now)
