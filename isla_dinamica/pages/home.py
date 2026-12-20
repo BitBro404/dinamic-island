@@ -185,7 +185,7 @@ class HomePage(Page):
                 ("ms", (TEAMS_APP, "mail-unread-symbolic"), "Teams y correo",
                  "Mensajes de Teams y correo de Outlook", "ms"),
                 ("agents", ("utilities-terminal-symbolic",), "Agentes",
-                 "Tokens de hoy de Claude Code, Codex y OpenCode", "agents")):
+                 "Agentes en marcha, tokens y cuota", "agents")):
             ov = Gtk.Overlay()
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
             ics_box = Gtk.Box(spacing=3, halign=Gtk.Align.CENTER)

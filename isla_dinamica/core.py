@@ -105,7 +105,8 @@ class Core:
         self.downloads = Downloads(lambda: self.changed("downloads"), self.events.download,
                                    lambda: self.feature("downloads"))
         self.netmon = NetMon(lambda: self.changed("netmon"), self.events.net, lambda: self.feature("netmon"))
-        self.agents = Agents(lambda: self.changed("agents"))
+        self.agents = Agents(lambda: self.changed("agents"), on_warn=self.events.agent_quota,
+                             enabled=lambda: self.feature("agents"))
         self.agents.start()
         self.sysmon = SysMon(lambda: self.changed("sysmon"), self.events.sysmon, lambda: self.feature("sysmon"))
         self.servers = Servers(lambda: self.changed("servers"), self.events.server, lambda: self.feature("servers"),
@@ -211,6 +212,9 @@ class Core:
             self.deploys.refresh()
         elif on and name in ("git", "fx"):
             getattr(self, name).refresh()
+        elif name == "agents":
+            self.agents.check_running()
+            self.agents.refresh()
         self.changed("features")
 
     # ── GitHub por cuenta ──

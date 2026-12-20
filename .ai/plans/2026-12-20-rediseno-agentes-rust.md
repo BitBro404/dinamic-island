@@ -36,13 +36,13 @@ Aceptación: capturas en los 4 bordes y las 2 pantallas, con y sin música.
 
 ## Fase 2 · Agentes (punto 5)
 
-- [ ] 2.1 Detectar procesos en marcha: Claude, Codex, OpenCode, VS Code, Cursor, Gemini. Burbuja por agente activo.
-- [ ] 2.2 Por agente: usado, restante y reinicio de cada límite que su servicio informe.
+- [x] 2.1 Detectar procesos en marcha: Claude, Codex, OpenCode, VS Code, Cursor, Gemini. Burbuja por agente activo.
+- [x] 2.2 Por agente: usado, restante y reinicio de cada límite que su servicio informe.
       Claude: sesión de 5 h y semana. Codex: las ventanas que devuelva su plan. OpenCode: según proveedor.
       Límite que no exista se muestra como «sin dato», nunca estimado.
-- [ ] 2.3 Tokens locales por día, semana y mes.
-- [ ] 2.4 Aviso al 80 % de la sesión de Claude/Codex: una vez por ventana, se rearma al reiniciarse.
-- [ ] 2.5 Consulta cada 5 min con el agente en marcha; cada 30 min si no.
+- [x] 2.3 Tokens locales por día, semana y mes.
+- [x] 2.4 Aviso al 80 % de la sesión de Claude/Codex: una vez por ventana, se rearma al reiniciarse.
+- [x] 2.5 Consulta cada 5 min con el agente en marcha; cada 30 min si no.
 
 Límites: las direcciones de cuota de Claude y Codex no están documentadas y pueden cambiar.
 VS Code no tiene cuota propia: solo se detecta.

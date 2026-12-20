@@ -1,11 +1,13 @@
-"""Agentes de código: tokens gastados hoy por Claude Code, Codex y OpenCode, y la cuota de Codex.
+"""Agentes de código: cuáles están en marcha, tokens de hoy, 7 y 30 días, y la cuota de cada uno.
 
-Todo se lee de los archivos locales de cada herramienta (services/agents.py); nada sale del equipo.
+Los tokens se leen de los archivos locales de cada herramienta (services/agents.py); la cuota se pide a su
+propio servicio con la sesión ya iniciada (services/quota_live.py).
 """
 import time
 
 from gi.repository import GLib, Gtk
 
+from ..services.agentproc import AGENTS
 from ..services.agents import fmt_tokens, remaining
 from ..ui.gtk import button, clear, icon, label
 from ..util.fmt import MESES, hm
@@ -13,12 +15,14 @@ from .base import Page
 from .registry import feature, page
 
 feature("agents", "Consumo de agentes",
-        "Botón «Agentes» en DEV: tokens de hoy de Claude Code, Codex y OpenCode y la cuota de Codex")
+        "Burbuja por agente en marcha (Claude, Codex, OpenCode, VS Code…), tokens, cuota y aviso al 80 % de la "
+        "sesión de Claude o Codex")
 
 REFRESH_S = 300      # con la página abierta se relee cada 5 min
-TOOLS = (("claude", "Claude Code", "utilities-terminal-symbolic"), ("codex", "Codex", "utilities-terminal-symbolic"),
-         ("opencode", "OpenCode", "utilities-terminal-symbolic"))
-
+TOOLS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"))
+NO_QUOTA = {"claude": "inicia sesión con «claude» en una terminal",
+            "codex": "inicia sesión con «codex»",
+            "opencode": "su proveedor no informa la cuota (solo OpenRouter)"}
 
 
 def usage_sub(u):
@@ -58,13 +62,13 @@ def _when(ts):
 def quota_lines(lim, now_ts):
     """(título, detalle, % que queda o None) de una cuota.
 
-    «mensual: te queda 60 % · se reinicia el 28 dic 11:09» y «Para hoy ≈ 15 % (lo que queda entre 4 días)»."""
+    «mensual: usado 40 %, queda 60 % · se reinicia el 28 dic 11:09» y «Para hoy ≈ 15 % (lo que queda entre 4 días)»."""
     r = remaining(lim, now_ts)
-    name = window_name(lim.get("window_minutes"))
+    name = lim.get("name") or window_name(lim.get("window_minutes"))
     if r["expired"]:
         return (f"{name}: se reinició el {_when(lim['resets_at'])}",
                 "Sin dato nuevo desde entonces", None)
-    title = f"{name}: te queda {r['left']:.0f} %"
+    title = f"{name}: usado {100 - r['left']:.0f} %, queda {r['left']:.0f} %"
     if lim.get("resets_at"):
         title += f" · se reinicia el {_when(lim['resets_at'])}"
     sub = lim.get("detail")
@@ -93,12 +97,16 @@ class AgentsPage(Page):
     def _build_agents(self):
         box = self._page("Agentes", button("ctrl", icon("view-refresh-symbolic"), self._ag_refresh,
                                            "Refrescar consumo"))
-        box.pack_start(label("HOY", "section"), False, False, 0)
+        self.ag_run = label("", "small", lines=2)
+        box.pack_start(self.ag_run, False, False, 0)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        body.pack_start(label("CONSUMO", "section"), False, False, 0)
         self.ag_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.pack_start(self.ag_list, False, False, 0)
-        box.pack_start(label("CUOTA", "section"), False, False, 0)
+        body.pack_start(self.ag_list, False, False, 0)
+        body.pack_start(label("CUOTA", "section"), False, False, 0)
         self.ag_quota = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.pack_start(self.ag_quota, False, False, 0)
+        body.pack_start(self.ag_quota, False, False, 0)
+        box.pack_start(self._scroller(body, 420), False, False, 0)
         self.ag_foot = label("", "dim small", lines=2)
         box.pack_start(self.ag_foot, False, False, 0)
         self._ag_timer = None
@@ -124,14 +132,17 @@ class AgentsPage(Page):
     def _fill_agents(self):
         a = self.core.agents
         data = a.data
+        self.ag_run.set_text("En marcha: " + ", ".join(AGENTS[k][0] for k in a.running) if a.running
+                             else "Ningún agente en marcha")
         clear(self.ag_list)
         shown = 0
-        for key, name, ic in TOOLS:
+        for key, name in TOOLS:
             u = data.get(key)
             if u is None:
                 continue
             shown += 1
-            self.ag_list.pack_start(self._row(ic, f"{name} · {fmt_tokens(u['tokens'])} tokens",
+            self.ag_list.pack_start(self._row(AGENTS[key][1], f"{name} · hoy {fmt_tokens(u['tokens'])} · 7 días "
+                                              f"{fmt_tokens(u['week'])} · 30 días {fmt_tokens(u['month'])}",
                                               usage_sub(u) if u["tokens"] else "Sin uso hoy"),
                                     False, False, 0)
         if not shown:
@@ -140,12 +151,12 @@ class AgentsPage(Page):
 
         clear(self.ag_quota)
         now_ts = time.time()
-        quotas = []
-        for lim_key, name, kinds in (("codex_limits", "Codex", ("primary", "secondary")),
-                                     ("claude_limits", "Claude", ("five_hour", "seven_day")),
-                                     ("opencode_limits", "OpenCode (OpenRouter)", ("daily", "credit"))):
-            lims = data.get(lim_key) or {}
-            quotas += [(name, lims[k]) for k in kinds if lims.get(k)]
+        quotas, missing = [], []
+        for key, name in TOOLS:
+            lims = [x for x in (data.get(key + "_limits") or {}).values() if isinstance(x, dict)]
+            quotas += [(name, x) for x in lims]
+            if not lims and (key in a.running or data.get(key) is not None):
+                missing.append(f"{name}: sin dato; {NO_QUOTA[key]}")
         for name, lim in quotas:
             title, sub, left = quota_lines(lim, now_ts)
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
@@ -164,11 +175,10 @@ class AgentsPage(Page):
             self.ag_quota.pack_start(label(f"Cuota de Claude leída {ago_text(cl['as_of'], now_ts)}: su sesión caducó; abre Claude Code para renovarla",
                                            "dim small", lines=2),
                                      False, False, 0)
-        elif data.get("claude") is not None and not cl:
-            self.ag_quota.pack_start(label("Claude: aún no hay cuota guardada; mírala con /usage en Claude Code",
-                                           "dim small", lines=2), False, False, 0)
-        if not quotas and not data.get("claude"):
+        for text in missing:
+            self.ag_quota.pack_start(label(text, "dim small", lines=2), False, False, 0)
+        if not quotas and not missing:
             self._empty(self.ag_quota, "Sin datos de cuota")
         self.ag_quota.show_all()
-        self.ag_foot.set_text(f"Actualizado {hm(a.updated.timestamp())} · cuota en vivo cada 30 min"
+        self.ag_foot.set_text(f"Actualizado {hm(a.updated.timestamp())} · cuota cada 5 min con un agente en marcha, cada 30 si no"
                               if a.updated else "")

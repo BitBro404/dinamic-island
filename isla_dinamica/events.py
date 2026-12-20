@@ -9,6 +9,7 @@ import time
 
 from gi.repository import Gio
 
+from .services.agentproc import AGENTS
 from .services.downloads import fmt_size
 from .services.fx import cop
 from .services.pomodoro import Pomodoro
@@ -96,6 +97,16 @@ class EventRouter:
             self.core.alert(f"Git · {s['name']}", "emblem-synchronizing-symbolic",
                             f"{n} commit{'s' if n != 1 else ''} nuevo{'s' if n != 1 else ''} en {s['upstream']}",
                             "Haz pull para sincronizar", action=lambda: open_uri("file://" + s["path"]))
+
+    def agent_quota(self, key, lim):
+        """La sesión de un agente llegó al tope de aviso (una vez por ventana)."""
+        name, ic, _exes = AGENTS[key]
+        self.play("dialog-warning.oga", "bell.oga")
+        reset = lim.get("resets_at")
+        self.show(12.0, cat="agent", kind="card", icon=ic, accent="orange", app="Agentes",
+                  title=f"{name} · {lim['used_percent']:.0f} % de la sesión usado",
+                  body=f"Te queda {max(0, 100 - lim['used_percent']):.0f} %."
+                       + (f" Se reinicia a las {hm(reset)}." if reset else ""), action=None)
 
     def reminder(self, r, late=False):
         if not self.core.feature("reminders"):

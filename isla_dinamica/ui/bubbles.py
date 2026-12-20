@@ -13,6 +13,8 @@ from ..util.fmt import fmt_secs
 from .gtk import icon_name, set_accent
 from .skins import rgb
 from .style import BUB, BUB_GAP
+from ..services.agentproc import AGENTS
+from ..services.agents import WARN_AT, session_limit
 from ..services.pomodoro import Pomodoro
 
 
@@ -121,6 +123,14 @@ def activities(c, m, playing, timer_left, now=None, wall=None):
         acts.append({"key": "timer", "label": "Temporizador", "icon": "alarm-symbolic", "accent": "orange",
                      "page": "timer", "progress": 1 - timer_left / max(1, c.timer_total),
                      "tip": fmt_secs(timer_left)})
+    for key in c.agents.running if c.feature("agents") else ():
+        name, ic, _exes = AGENTS[key]
+        lim = session_limit(c.agents.data.get(key + "_limits"), wall)
+        used = lim["used_percent"] if lim else None
+        acts.append({"key": "agent-" + key, "label": name, "icon": ic, "page": "agents",
+                     "accent": None if used is None else "red" if used >= 95 else "orange" if used >= WARN_AT else "green",
+                     "progress": None if used is None else used / 100,
+                     "tip": "en marcha" if used is None else f"sesión al {used:.0f} %"})
     return acts
 
 
