@@ -9,15 +9,19 @@ from ..services.pomodoro import Pomodoro
 from ..util.fmt import fmt_secs, hm
 from .gtk import button, icon, label, set_accent
 from .gtk import icon_name as resolve_name   # «icon_name» ya es nombre de variable aquí
-from .style import H, W_CARD, W_EXP
+from .style import H, TAB_LEN, TAB_THICK, W_CARD, W_EXP
 from .widgets.art import Art, GREEN
 from .widgets.audio import Equalizer
 from .widgets.charts import PrivacyDots
 from .widgets.weather_icon import WeatherIcon
 
+# cara de la burbuja de Presencia según lo que ve la cámara
+LOOK_FACES = {"checking": "🙂", "me": "😉", "away": "👻"}
+
 
 class PillViewMixin:
     """Construye la píldora compacta, la tarjeta y la alarma, y las rellena. Lo usa IslandWindow."""
+    _tab_dot = None      # ¿lengüeta en rojo? (avisos sin leer)
 
     def _build_compact(self):
         box = self.c_box = Gtk.Box(spacing=9, margin_start=14, margin_end=14)
@@ -85,6 +89,17 @@ class PillViewMixin:
         self.core.event = None
         self.card_hold = False
         self.core.refresh()
+
+    def _build_look(self):
+        """Burbuja de Presencia: un rostro y, si no te ve, la cuenta atrás hasta el bloqueo."""
+        self.l_box = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.l_face = Gtk.Label()
+        self.l_left = Gtk.Label()
+        set_accent(self.l_left, "red")
+        self.l_left.set_no_show_all(True)
+        self.l_box.pack_start(self.l_face, False, False, 0)
+        self.l_box.pack_start(self.l_left, False, False, 0)
+        return self.l_box
 
     def _build_alert(self):
         box = Gtk.Box(spacing=12, margin_start=18, margin_end=14)
@@ -269,6 +284,28 @@ class PillViewMixin:
         self._compact("icon", "alarm-symbolic", "orange", text=fmt_secs(timer_left), xalign=0.5,
                       text_accent="orange")
         self._show("compact", (170 + self._tw(), H))
+
+    def _pill_look(self, c, now, m, timer_left):
+        """Presencia mira por la cámara: 🙂 comprobando, 😉 eres tú, 👻 no estás (con cuenta atrás)."""
+        self._shown = {a["key"] for a in self._acts}
+        look = c.presence.look_now()
+        self.l_face.set_markup(f'<span size="17000">{LOOK_FACES.get(look, LOOK_FACES["checking"])}</span>')
+        left = c.presence.seconds_left() if look == "away" else None
+        self.l_left.set_visible(left is not None)
+        if left is not None:
+            self.l_left.set_text(fmt_secs(left))
+        self.l_box.set_orientation(Gtk.Orientation.VERTICAL if self.vertical else Gtk.Orientation.HORIZONTAL)
+        long = 96 if left is not None else H
+        self._show("look", (H, long) if self.vertical else (long, H))
+
+    def _pill_tab(self, c, now, m, timer_left):
+        """Escondida (estilo NUSA): solo una lengüeta pegada al borde; se abre al poner el puntero encima.
+        Sin burbujas: lo que está en marcha se ve al abrirla. Avisos sin leer: la lengüeta en rojo."""
+        self._shown = {a["key"] for a in self._acts}
+        if self._tab_dot != (c.unread > 0):
+            self._tab_dot = c.unread > 0
+            self.queue_draw()
+        self._show("tab", (TAB_THICK, TAB_LEN) if self.vertical else (TAB_LEN, TAB_THICK))
 
     def _pill_idle(self, c, now, m, timer_left):
         """En reposo: la hora, un punto rojo si hay avisos sin leer y la temperatura."""

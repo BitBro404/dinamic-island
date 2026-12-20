@@ -14,6 +14,9 @@ from ..util.links import GITHUB_APP, TEAMS_APP
 from .base import Page
 from .registry import feature, page
 
+feature("tab_hide", "Esconder en pestaña",
+        "En reposo la isla queda como una lengüeta en su borde y se abre al pasar el ratón. Solo se ve sola con "
+        "música, llamadas, correo, GitHub, agentes de código que terminan y alertas del sistema")
 feature("clock24", "Hora en formato 24 h", "Apágalo para ver la hora en 12 h (3:58 pm)")
 feature("audio", "Audio en vivo", "Barras que siguen el sonido real, brillo al ritmo y aviso de llamadas o de "
         "apps que reproducen audio")
@@ -180,7 +183,9 @@ class HomePage(Page):
                 ("servers", ("network-server-symbolic",), "Servidores", "Servidores locales y Docker", "servers"),
                 ("git", ("folder-symbolic",), "Proyectos", "Repos que vigilas: ramas, pull y push", "projects"),
                 ("ms", (TEAMS_APP, "mail-unread-symbolic"), "Teams y correo",
-                 "Mensajes de Teams y correo de Outlook", "ms")):
+                 "Mensajes de Teams y correo de Outlook", "ms"),
+                ("agents", ("utilities-terminal-symbolic",), "Agentes",
+                 "Tokens de hoy de Claude Code, Codex y OpenCode", "agents")):
             ov = Gtk.Overlay()
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
             ics_box = Gtk.Box(spacing=3, halign=Gtk.Align.CENTER)

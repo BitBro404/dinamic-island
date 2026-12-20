@@ -41,8 +41,9 @@ class Tools:
     """Preguntas al sistema. Por defecto, las reales; las pruebas pasan funciones falsas."""
 
     def __init__(self, which=shutil.which, has_name=_bus_has_name, has_schema=_has_schema,
-                 notif_server=_notif_server):
+                 notif_server=_notif_server, input_idle=None):
         self._which, self._has_name, self._has_schema = which, has_name, has_schema
+        self._input_idle = input_idle
         self._notif_server, self._server = notif_server, None
 
     def has(self, *cmds):
@@ -54,6 +55,13 @@ class Tools:
 
     def has_schema(self, schema):
         return bool(self._has_schema(schema))
+
+    def input_idle(self):
+        """¿El compositor Wayland mide la inactividad de teclado/ratón (ext-idle-notify v2)?"""
+        if self._input_idle is None:
+            from .wayland_idle import input_idle_supported
+            self._input_idle = input_idle_supported
+        return bool(self._input_idle())
 
     def notif_server(self):
         """Servidor de notificaciones (se pregunta una vez)."""

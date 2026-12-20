@@ -22,7 +22,7 @@ DEFAULTS = {"city": None,
             "pomodoro": {"work": 25, "short": 5, "long": 15, "every": 4, "auto": True},
             # sensor de presencia: minutos sin nadie, aviso previo (s), pausa (epoch) y horario (0 = lunes)
             "presence": {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00",
-                         "days": [0, 1, 2, 3, 4]}}
+                         "days": [0, 1, 2, 3, 4], "identity": True}}
 
 
 # funciones que vienen apagadas hasta que el usuario las encienda (el resto viene encendido)
@@ -44,6 +44,7 @@ _PRESENCE_OK = {"minutes": lambda v: _num(v, 1, 60) and v == int(v),
                 "warn": lambda v: _num(v, 0, 120),
                 "paused_until": lambda v: _num(v, 0, float("inf")),
                 "start": _hhmm, "end": _hhmm,
+                "identity": lambda v: isinstance(v, bool),      # reconocer el rostro del usuario
                 "days": lambda v: isinstance(v, list) and len(set(v)) == len(v) and
                 all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6 for d in v)}
 

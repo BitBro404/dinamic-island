@@ -31,7 +31,7 @@ class Capture:
                 for w in self.core.windows.values():
                     w.page = "record"
             else:
-                self.core.show_event(4.0, kind="pill", icon="dialog-error-symbolic", accent="red",
+                self.core.show_event(4.0, cat="user", kind="pill", icon="dialog-error-symbolic", accent="red",
                                 text="No se pudo empezar a grabar")
 
         def start():
@@ -56,11 +56,11 @@ class Capture:
             if w.page == "record" and not w.hover:
                 w.page = "home"
         if not path:
-            self.core.show_event(6.0, kind="pill", icon="dialog-error-symbolic", accent="red",
+            self.core.show_event(6.0, cat="user", kind="pill", icon="dialog-error-symbolic", accent="red",
                             text=f"La grabación falló · {self.core.recorder.error or ''}".rstrip(" ·"))
             return
         size = os.path.getsize(path)
-        self.core.show_event(8.0, kind="card", icon="media-record-symbolic", app="Grabación guardada",
+        self.core.show_event(8.0, cat="user", kind="card", icon="media-record-symbolic", app="Grabación guardada",
                         title=os.path.basename(path), body=f"{fmt_secs(secs)} · {fmt_size(size)} · clic para abrir",
                         action=lambda: open_uri(Gio.File.new_for_path(path).get_uri()))
 
@@ -81,7 +81,7 @@ class Capture:
         def saved(ok, _o, _err):
             self.core.set_hidden(False)
             if not ok:
-                self.core.show_event(3, kind="pill", icon="dialog-warning-symbolic", accent="red",
+                self.core.show_event(3, cat="user", kind="pill", icon="dialog-warning-symbolic", accent="red",
                                      text="No se pudo capturar")
                 return
             copy_image(path, tools, self.core.desktop)
@@ -89,7 +89,7 @@ class Capture:
                 pb = GdkPixbuf.Pixbuf.new_from_file_at_size(path, 160, 160)
             except GLib.Error:
                 pb = None
-            self.core.show_event(7.0, kind="card", pixbuf=pb, icon="camera-photo-symbolic", app="Captura",
+            self.core.show_event(7.0, cat="user", kind="card", pixbuf=pb, icon="camera-photo-symbolic", app="Captura",
                                  title="Guardada y copiada al portapapeles", body=os.path.basename(path),
                                  action=lambda: open_uri(GLib.filename_to_uri(path, None)))
 

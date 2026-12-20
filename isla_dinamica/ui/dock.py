@@ -78,7 +78,8 @@ class DockMixin:
     def _target_xy(self, w, h):
         mw, mh = self._mon_size()
         center = self.drag["c"] if self.drag and self.drag["moving"] else None
-        return dock_xy(self.core.dock["edge"], self.core.dock["pos"], w, h, mw, mh, GAP, center)
+        gap = 0 if self.view == "tab" and not self.pending else GAP      # la pestaña toca el borde
+        return dock_xy(self.core.dock["edge"], self.core.dock["pos"], w, h, mw, mh, gap, center)
 
     def _place(self):
         """Coloca la ventana según el borde al que está pegada (o donde se esté arrastrando)."""
@@ -174,6 +175,8 @@ class DockMixin:
                 self._hover_src = None
             if self.hover:
                 self._set_hover(False)
+            else:
+                self.refresh()
         ax, ay = self._applied[0] + lx, self._applied[1] + ly
         d["c"] = (ax - d["off"][0], ay - d["off"][1])
         mw, mh = self._mon_size()

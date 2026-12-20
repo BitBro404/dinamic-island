@@ -21,6 +21,9 @@ class PillState(NamedTuple):
     pomodoro: bool = False
     recording: bool = False
     timer: bool = False
+    tab: bool = False               # en reposo se encoge a una pestaña
+    event_tab: bool = False         # el aviso vigente también se muestra sobre la pestaña
+    look: str = None                # resultado de mirar por la cámara a petición del usuario
 
 
 # (clave, condición) en orden de prioridad: gana la primera cuya condición se cumple.
@@ -28,10 +31,12 @@ PILL_ORDER = (
     ("alert", lambda s: s.alert),
     ("card_hold", lambda s: s.card_hold),
     ("expanded", lambda s: s.hover),
+    ("look", lambda s: s.look),
     ("presence", lambda s: s.presence_warning),
-    ("event", lambda s: s.event),
+    ("event", lambda s: s.event and (s.event_tab or not s.tab)),
     ("call", lambda s: "call" in s.activities),
     ("media", lambda s: s.playing),
+    ("tab", lambda s: s.tab),
     ("pomodoro", lambda s: s.pomodoro),
     ("recording", lambda s: s.recording),
     ("reminder", lambda s: "reminder" in s.activities),

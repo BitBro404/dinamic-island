@@ -6,6 +6,7 @@ from gi.repository import GLib, Gdk, GdkPixbuf, Gio
 
 from .config import Config, FEATURE_DEFAULTS
 from .platform.session import Session
+from .services.agents import Agents
 from .services.audio import AudioWatch
 from .services.clipboard import Clipboard
 from .services.deploys import Deploys
@@ -31,6 +32,7 @@ from .services.servers import Servers
 from .services.sysmon import SysMon
 from .services.system import Drives, Modes
 from .services.weather import Weather
+from .ui.tab import notif_cat
 from .util.fmt import CLOCK
 from .util.links import GITHUB_APP, OUTLOOK_URL, TEAMS_APP
 from .util.proc import dbg, launch_desktop, open_uri, play_sound
@@ -97,6 +99,8 @@ class Core:
         self.downloads = Downloads(lambda: self.changed("downloads"), self.events.download,
                                    lambda: self.feature("downloads"))
         self.netmon = NetMon(lambda: self.changed("netmon"), self.events.net, lambda: self.feature("netmon"))
+        self.agents = Agents(lambda: self.changed("agents"))
+        self.agents.start()
         self.sysmon = SysMon(lambda: self.changed("sysmon"), self.events.sysmon, lambda: self.feature("sysmon"))
         self.servers = Servers(lambda: self.changed("servers"), self.events.server, lambda: self.feature("servers"),
                                recent=lambda: self.config.data["servers_recent"],
@@ -289,7 +293,8 @@ class Core:
         self.changed("notifs")
         if not self.notif.dnd or n["urgent"]:
             self.show_event(9.0, kind="card", pixbuf=n["pixbuf"], icon=n["icon"], app=n["app"],
-                            title=n["summary"], body=n["body"], action=lambda n=n: self.open_notif(n))
+                            title=n["summary"], body=n["body"], action=lambda n=n: self.open_notif(n),
+                            cat=notif_cat(n))
 
     def alert(self, app, icon, title, body="", action=None, secs=10.0):
         """Aviso propio de la isla (GitHub, git…): tarjeta visible y queda en la lista de notificaciones."""
@@ -301,7 +306,7 @@ class Core:
         self.changed("notifs")
         if not self.notif.dnd:
             self.show_event(secs, kind="card", icon=icon, app=app, title=title, body=body,
-                            action=lambda: self.open_notif(n))
+                            action=lambda: self.open_notif(n), cat="github")
 
     def open_notif(self, n):
         if n.get("action"):
