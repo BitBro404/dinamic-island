@@ -2,9 +2,9 @@
 import os
 import time
 
-from gi.repository import GLib, Gdk, GdkPixbuf, Gio
+from gi.repository import GLib, Gdk, GdkPixbuf, Gio, Gtk
 
-from .config import Config, FEATURE_DEFAULTS
+from .config import Config, FEATURE_DEFAULTS, STYLES
 from .platform.session import Session
 from .services.agents import Agents
 from .services.audio import AudioWatch
@@ -32,7 +32,9 @@ from .services.servers import Servers
 from .services.sysmon import SysMon
 from .services.system import Drives, Modes
 from .services.weather import Weather
+from .ui.skins import css_for, skin_for
 from .ui.tab import notif_cat
+from .ui.widgets.weather_icon import WeatherIcon
 from .util.fmt import CLOCK
 from .util.links import GITHUB_APP, OUTLOOK_URL, TEAMS_APP
 from .util.proc import dbg, launch_desktop, open_uri, play_sound
@@ -77,6 +79,10 @@ class Core:
         self.power = Power(sysbus, bus, desktop, session=self.session)
         self.config = Config()
         self.feature("clock24")
+        self.skin, self._css = None, Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self._css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.apply_style()
         self.weather = Weather(self.config, self._on_weather)
         self.pomo = Pomodoro(self.config, self.events.pomo_end, lambda: self.changed("pomo"))
         self.ms_unread = {"teams": 0, "outlook": 0}
@@ -151,6 +157,29 @@ class Core:
             pass
         for w in list(self.windows.values()):
             w.dock_changed()
+
+    # ── apariencia (página «Más») ──
+    def set_style(self, key):
+        if key not in STYLES:
+            return
+        self.config.data["style"] = key
+        try:
+            self.config.save()
+        except OSError:
+            pass
+        self.apply_style()
+        self.changed("features")
+
+    def apply_style(self):
+        """Carga los colores del estilo elegido; «D» cambia con el modo claro u oscuro del sistema."""
+        skin = skin_for(self.config.data["style"], self.modes.dark)
+        if skin is self.skin:
+            return
+        self.skin = skin
+        self._css.load_from_data(css_for(skin))
+        WeatherIcon.paper = skin.light
+        for w in self.windows.values():
+            w.queue_draw()
 
     # ── funciones activables (página «Más») ──
     def feature(self, name):
@@ -232,6 +261,8 @@ class Core:
     def changed(self, kind=None):
         if kind:
             self.ver[kind] = self.ver.get(kind, 0) + 1
+        if kind == "modes":
+            self.apply_style()
         self.refresh()
 
     def refresh(self):

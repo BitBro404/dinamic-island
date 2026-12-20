@@ -53,44 +53,44 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-g
 
 ### La píldora
 
-La píldora es la isla cerrada. Muestra **una sola cosa a la vez**, en este orden de prioridad (gana la
-primera que esté activa):
+La píldora es la isla cerrada: una muesca que nace del borde superior o inferior, o una repisa en los
+laterales. **Siempre muestra hora, fecha y clima** (sin datos de clima, ese hueco se oculta), más un icono rojo
+si hay avisos sin leer. Lo que está en curso va en burbujas y nunca tapa la hora. Solo la cubren un momento, en
+este orden de prioridad:
 
 1. Alarma del temporizador al terminar, a pantalla ancha.
 2. Una tarjeta de aviso mientras el ratón está encima (se queda abierta).
 3. El panel expandido, si el ratón está encima.
-4. *Presencia*: «Nadie frente a la pantalla» con la cuenta atrás antes de bloquear.
-5. Un evento puntual, como «Copiado», «Desplegado» o una notificación.
-6. Una llamada en curso, con su duración.
-7. La música que suena, con la carátula y el ecualizador.
-8. El pomodoro, con su fase y el tiempo restante.
-9. «Grabando», si se está grabando la pantalla.
-10. Un recordatorio que vence en menos de 5 min.
-11. Un despliegue en curso.
-12. Una descarga en curso, con su velocidad.
-13. Otra app que reproduce audio.
-14. El temporizador.
-15. En reposo: la hora, un punto rojo si hay avisos sin leer y la temperatura.
+4. *Presencia*: lo que ve la cámara cuando se le pide mirar.
+5. *Presencia*: «Nadie frente a la pantalla» con la cuenta atrás antes de bloquear.
+6. Un evento puntual, como «Copiado», «Desplegado» o una notificación.
+7. Los controles de la música, al pasar el ratón por su burbuja.
+8. La lengüeta, si «Esconder en pestaña» está activa (viene apagada) y no hay música ni llamada.
 
-**Burbujas de actividades:** lo que está activo pero no cabe en la píldora aparece como círculos a su lado,
-con un anillo de progreso cuando lo hay. Pasar el ratón por una burbuja solo muestra un tooltip con el nombre
+**Apariencia:** en *Más → Apariencia* se elige el estilo: Muesca (negro sólido), **Cristal** (por defecto),
+Aurora (teñida con la carátula o el clima) o Papel (sigue el modo claro u oscuro del sistema). Se aplica al
+momento y se guarda como `style` (`A`, `B`, `C` o `D`) en `config.json`.
+
+**Burbujas de actividades:** lo que está en curso aparece como círculos al lado de la píldora,
+con un anillo de progreso cuando lo hay. Pasar el ratón por la de la música muestra título y
+controles; por las demás, un tooltip con el nombre
 de la opción y su estado (`Pomodoro · Enfoque · 12:30`, `Música · Canción · Artista`, `Grabación · 00:12`…);
 **hacer clic** abre su página. La burbuja Bluetooth (función «Burbuja Bluetooth», activa por defecto) usa el
 icono del dispositivo y el anillo para el porcentaje de batería; el tooltip muestra `Nombre · NN%`, o solo el
 nombre si no hay batería. Solo se muestra el primer dispositivo conectado por orden alfabético de nombre.
 
-**Burbuja «+N» y «Tareas en curso»:** se ven como mucho 2 burbujas. Si hay más actividades fuera de la píldora,
-aparece una tercera con `+N` (cuántas no caben; tooltip `Tareas en curso · N más`). Al hacer clic se abre la
-página **Tareas en curso**, que lista todo lo que está en marcha (lo de la píldora, las burbujas y las ocultas) con
+**Burbuja «+N» y «Tareas en curso»:** se ven como mucho 3 burbujas. Si hay más actividades,
+aparece una cuarta con `+N` (cuántas no caben; tooltip `Tareas en curso · N más`). Al hacer clic se abre la
+página **Tareas en curso**, que lista todo lo que está en marcha (las burbujas y las ocultas) con
 su estado actualizado cada segundo; clic en una fila abre la página de esa actividad. Función «Burbuja de tareas»
-en *Más → Funciones*, activa por defecto (apagada: solo 2 burbujas, como antes).
+en *Más → Funciones*, activa por defecto (apagada: solo 3 burbujas).
 
 ### Interacción
 
 | Gesto | Qué hace |
 |---|---|
 | Pasar el ratón por la píldora | Expande el panel (página de inicio) |
-| Pasar el ratón por una burbuja | Muestra el tooltip (opción y estado); la isla sigue compacta |
+| Pasar el ratón por una burbuja | Música: título y controles. Las demás: tooltip (opción y estado) |
 | Clic en una burbuja | Abre la página de esa actividad |
 | Clic en la burbuja «+N» | Abre «Tareas en curso» con todas las actividades |
 | Clic en la píldora | Expande el panel; si es una tarjeta de aviso, ejecuta su acción (abrir el chat, el PR…) |

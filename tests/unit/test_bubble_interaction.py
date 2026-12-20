@@ -54,6 +54,14 @@ class BubbleInteractionTest(unittest.TestCase):
         self.assertEqual(w.opened, [])
         self.assertEqual(w.page, "home")
 
+    def test_hover_over_the_music_bubble_shows_its_controls(self):
+        w = FakeWindow(bubble=0)
+        w.bubbles = [{"key": "media", "page": "home"}]
+        w._set_hover(True)
+        self.assertEqual((w.peek, w.hover, w.refreshes), (True, False, 1))
+        w._set_hover(False)
+        self.assertFalse(w.peek)
+
     def test_click_on_bubble_opens_its_page(self):
         w = FakeWindow(bubble=0)
         w._on_click(NS(), NS(button=1))

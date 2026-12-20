@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from isla_dinamica import config  # noqa: E402
 
-DEFAULT = {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00", "days": [0, 1, 2, 3, 4]}
+DEFAULT = {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00", "days": [0, 1, 2, 3, 4],
+           "identity": True}
 
 
 class ConfigPresenceTest(unittest.TestCase):

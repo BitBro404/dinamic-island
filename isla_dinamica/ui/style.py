@@ -1,7 +1,13 @@
 """Estilo de la isla: tamaños de la píldora y la hoja CSS (colores, tipos de letra, botones)."""
 
 
-H = 34            # alto de la píldora compacta
+H = 44            # alto de la muesca compacta y de los avisos cortos
+
+
+W_SIDE = 60       # ancho de la repisa pegada a un borde lateral
+
+
+BUB = 34          # diámetro de las burbujas de actividades
 
 
 W_EXP = 460       # ancho de la isla expandida
@@ -10,13 +16,10 @@ W_EXP = 460       # ancho de la isla expandida
 W_CARD = 420      # ancho de las tarjetas de aviso
 
 
-GAP = 6           # separación con el borde de la pantalla
+BUB_GAP = 14      # separación con las burbujas: deja sitio a la esquina cóncava
 
 
-BUB_GAP = 6       # separación entre la píldora y las burbujas de actividades
-
-
-BUB_MAX = 2       # burbujas como máximo
+BUB_MAX = 3       # burbujas como máximo
 
 
 DRAG_MIN = 8      # píxeles que hay que mover el ratón para empezar a arrastrar
@@ -35,8 +38,13 @@ window { background: transparent; }
 * { color: #f5f5f7; font-family: "Inter", "Cantarell", sans-serif; }
 .c-text { font-weight: 600; font-size: 13px; }
 .c-time { font-weight: 600; font-size: 13px; color: rgba(255,255,255,0.55); }
+.b-time { font-weight: 700; font-size: 15px; font-feature-settings: "tnum"; }
+.b-text { font-weight: 600; font-size: 13px; }
+.side .b-time { font-size: 20px; }
+.side .b-text { font-size: 12px; }
+separator.b-sep { background: rgba(255,255,255,0.18); min-height: 1px; min-width: 24px; }
 .dim { color: #8e8e93; font-size: 12px; }
-.bub-count { font-weight: 700; font-size: 12px; color: #ffffff; }
+.bub-count { font-weight: 700; font-size: 12px; }
 .small { font-size: 11px; }
 .title { font-weight: 700; font-size: 15px; }
 .subtitle { font-weight: 600; font-size: 13px; }
@@ -104,6 +112,12 @@ button.work { background: rgba(255,255,255,0.07); border-radius: 12px; padding: 
 button.work:hover { background: rgba(255,255,255,0.16); }
 .cmd { font-family: monospace; font-size: 12px; background: rgba(255,255,255,0.08); border-radius: 8px;
        padding: 4px 8px; }
+button.look { padding: 4px; border-radius: 12px; min-height: 0; border: 2px solid transparent; }
+button.look:hover { background: rgba(255,255,255,0.10); }
+button.look.on { border-color: #0a84ff; }
+.badge, button.tile.on *, button.big.confirm * { color: white; }
+tooltip { background: #1c1c1e; }
+tooltip * { color: white; }
 """
 
 

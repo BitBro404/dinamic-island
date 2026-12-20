@@ -10,7 +10,11 @@ from gi.repository import GLib
 CONFIG_PATH = os.path.join(GLib.get_user_config_dir(), "isla-dinamica", "config.json")
 
 
+STYLES = ("A", "B", "C", "D")     # estilos de «Apariencia» (ui/skins.py)
+
+
 DEFAULTS = {"city": None,
+            "style": "B",
             "dock": {"edge": "top", "pos": 0.5},
             "features": {},       # función → activada (las que no aparecen están activadas)
             "collapsed": [],      # secciones plegadas (p. ej. «gh_merged»)
@@ -26,7 +30,7 @@ DEFAULTS = {"city": None,
 
 
 # funciones que vienen apagadas hasta que el usuario las encienda (el resto viene encendido)
-FEATURE_DEFAULTS = {"presence": False}
+FEATURE_DEFAULTS = {"presence": False, "tab_hide": False}
 
 
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")      # nombre de usuario de GitHub
@@ -83,6 +87,8 @@ class Config:
             with open(CONFIG_PATH, encoding="utf-8") as f:
                 loaded = json.load(f)
             self.data["city"] = loaded.get("city") or None
+            if loaded.get("style") in STYLES:
+                self.data["style"] = loaded["style"]
             # «dock» no se carga: la isla siempre arranca arriba y centrada (se puede mover durante la sesión)
             self.data["features"] = {k: v for k, v in (loaded.get("features") or {}).items()
                                      if isinstance(v, bool)}

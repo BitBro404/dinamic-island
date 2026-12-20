@@ -141,12 +141,14 @@ donde puedes activar o desactivar cada función. Los cambios se guardan en
 | **Audio en vivo / Cámara y micrófono** | PipeWire. |
 | **Red y VPN / Monitor del sistema / Descargas / Servidores locales / Recordatorios** | Nada más. |
 | **Burbuja Bluetooth** | BlueZ. Muestra junto a la píldora una burbuja redonda para el primer dispositivo conectado (por nombre), con su icono y un anillo con el porcentaje de batería; al pasar el ratón se ve `Nombre · NN%`. Si el dispositivo no reporta batería, se ve solo el nombre. Viene activada. |
-| **Burbuja de tareas** | Si hay más actividades de las que caben (2 burbujas), muestra una tercera `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
+| **Burbuja de tareas** | Si hay más actividades de las que caben (3 burbujas), muestra una cuarta `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
+| **Apariencia** | Nada. En ⋯ → Apariencia eliges el estilo: Muesca, Cristal (por defecto), Aurora o Papel. |
 | **Hora en formato 24 h** | Apágala para ver la hora en 12 h. |
 
 **Burbujas de actividades:** pasar el ratón por una burbuja muestra un tooltip con el nombre de la opción y lo que
 está pasando (`Pomodoro · Enfoque · 12:30`, `Música · Canción · Artista`, `Grabación · 00:12`…); en Bluetooth se ve
-el nombre del dispositivo y su batería (`BT · 80%`). La isla no se expande con el ratón encima de una burbuja:
+el nombre del dispositivo y su batería (`BT · 80%`). La de la música crece y muestra título y controles. El panel no se abre
+con el ratón encima de una burbuja:
 **haz clic** en ella para abrir su página. El clic en la píldora sigue abriendo Inicio.
 
 **Servidores locales.** La página se revisa sola cada 4 s; el ↻ de la cabecera fuerza un escaneo de puertos (y de Docker) al momento y dice cuántos encontró. En la página de servidores, cada servidor tuyo tiene ■ Detener y ↻ Reiniciar (ambos
@@ -267,6 +269,7 @@ isla_dinamica/
   ui/
     placement.py          implementación de las formas de colocar la ventana (sin elegir por escritorio)
     style.py              tamaños de la píldora y hoja CSS
+    skins.py              estilos de «Apariencia» y forma de la muesca (funciones puras)
     gtk.py                fábricas de widgets (label, icon, button…)
     pill.py               PILL_ORDER y pick_pill: qué muestra la píldora (función pura)
     pill_view.py          cómo se dibuja cada estado de la píldora
@@ -324,9 +327,9 @@ python3 tests/harness.py github ms home --setup tests/fixtures/ms_demo.py --out 
 ```
 
 El arnés detiene la isla instalada, abre las páginas pedidas, guarda un PNG por página y vuelve a arrancar
-la isla instalada. Las páginas especiales son `pill` (la píldora cerrada) y `bubble`/`bubble2`/`bubble3` (clic
-en la 1.ª/2.ª/3.ª burbuja, que abre su página; la 3.ª es `+N`). Para probar la burbuja `+N` y «Tareas en curso»:
-`python3 tests/harness.py pill bubble3 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/capturas-tareas`.
+la isla instalada. Las páginas especiales son `pill` (la píldora cerrada) y `bubble`…`bubble4` (clic
+en la 1.ª…4.ª burbuja, que abre su página; la última es `+N` si no caben). Para probar la burbuja `+N` y «Tareas en curso»:
+`python3 tests/harness.py pill bubble4 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/capturas-tareas`.
 Para probar la burbuja Bluetooth sin dispositivos reales:
 
 ```bash
