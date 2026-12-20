@@ -11,6 +11,10 @@ from .registry import feature, page, tool
 feature("sysmon", "Monitor del sistema",
         "CPU, RAM y temperatura; aviso si un proceso se come la CPU, falta memoria o se calienta")
 
+feature("mem_relief", "Liberar memoria",
+        "Con la RAM al 90 % pasa a swap lo que no usan las apps en reposo. No cierra nada; volver a una puede "
+        "tardar un segundo")
+
 
 def _gb(b):
     return f"{b / 1024 ** 3:.1f} GB"

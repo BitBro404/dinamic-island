@@ -144,6 +144,7 @@ donde puedes activar o desactivar cada función. Los cambios se guardan en
 | **Burbuja de tareas** | Si hay más actividades de las que caben (3 burbujas), muestra una cuarta `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
 | **Apariencia** | Nada. En ⋯ → Apariencia eliges el estilo: Muesca, Cristal (por defecto), Aurora o Papel. |
 | **Consumo de agentes** | Una burbuja por agente en marcha (Claude, Codex, OpenCode, Gemini, Cursor, VS Code) con un anillo del uso de su sesión. En DEV → Agentes: tokens de hoy, 7 y 30 días, y cada límite que informe su servicio. Avisa una vez al llegar al 80 % de la sesión de Claude o Codex. La cuota necesita la sesión iniciada en la terminal (`claude` o `codex`); sin ella se ve «sin dato». VS Code, Cursor y Gemini solo se detectan. |
+| **Liberar memoria** | cgroup v2 y swap. Si la RAM pasa 15 s al 90 %, mueve a swap lo que no usan las apps en reposo (`memory.reclaim`, sin root) y avisa de lo liberado y de lo que más ocupa. Como mucho una vez cada 10 min; con la swap por encima del 80 % solo avisa. No cierra procesos ni vacía la caché de disco. Solo alcanza a las apps con cgroup propio (`app-*` en `app.slice`). Viene activada. |
 | **Hora en formato 24 h** | Apágala para ver la hora en 12 h. |
 
 **Burbujas de actividades:** pasar el ratón por una burbuja muestra un tooltip con el nombre de la opción y lo que
