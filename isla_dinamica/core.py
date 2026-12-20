@@ -5,9 +5,12 @@ import time
 from gi.repository import GLib, Gdk, GdkPixbuf, Gio, Gtk
 
 from .config import Config, FEATURE_DEFAULTS, STYLES
+from .platform.focus import focus_process
 from .platform.session import Session
 from .services.agents import Agents
+from .services.agentwait import AgentWait
 from .services.audio import AudioWatch
+from .services.ci import CI
 from .services.clipboard import Clipboard
 from .services.deploys import Deploys
 from .services.downloads import Downloads
@@ -15,6 +18,7 @@ from .services.fx import Fx
 from .services.ghaccounts import Accounts
 from .services.github import GitHub
 from .services.gitwatch import GitWatch
+from .services.longcmd import LongCommand, install as install_long_command
 from .services.lockguard import LockGuard, watch_session_lock
 from .services.memrelief import MemRelief
 from .services.media import Media, Volume
@@ -109,6 +113,12 @@ class Core:
         self.agents = Agents(lambda: self.changed("agents"), on_warn=self.events.agent_quota,
                              enabled=lambda: self.feature("agents"))
         self.agents.start()
+        self.agent_wait = AgentWait(lambda: self.changed("agents"), self.events.agent_wait,
+                                    lambda: self.feature("agent_wait"), lambda: "codex" in self.agents.running).start()
+        self.ci = CI(lambda: self.changed("ci"), self.events.ci, lambda: self.feature("ci"),
+                     repos=lambda: self.git.repos, env=lambda: self.gh_accounts.env())
+        self.long_command = LongCommand(self.events.long_command)
+        self.long_command.set_active(self.feature("long_cmd"))
         self.memrelief = MemRelief(self.events.memory, lambda: self.feature("mem_relief")).start()
         self.sysmon = SysMon(lambda: self.changed("sysmon"), self.events.sysmon, lambda: self.feature("sysmon"))
         self.servers = Servers(lambda: self.changed("servers"), self.events.server, lambda: self.feature("servers"),
@@ -214,6 +224,15 @@ class Core:
             self.deploys.refresh()
         elif on and name in ("git", "fx"):
             getattr(self, name).refresh()
+        elif name == "ci":
+            self.ci.refresh()
+        elif name == "long_cmd":
+            try:
+                install_long_command(on)
+                self.long_command.set_active(on)
+            except OSError:
+                self.show_event(5.0, kind="pill", icon="dialog-error-symbolic", accent="red",
+                                text="No se pudo cambiar ~/.bashrc")
         elif name == "agents":
             self.agents.check_running()
             self.agents.refresh()
@@ -357,6 +376,13 @@ class Core:
             desk = n.get("desktop") or ""
             if not (desktop_matches_app(desk, n["app"]) and launch_desktop(desk)) and not launch_desktop(n["app"]):
                 self.notif.open_center()
+
+    def go_agent(self):
+        """Lleva a la ventana del agente que más lleva esperando (primero los que preguntan)."""
+        items = sorted(self.agent_wait.waiting.values(), key=lambda w: (w["why"] != "ask", w["since"]))
+        self.agent_wait.seen()
+        if not (items and items[0]["pid"] and focus_process(items[0]["pid"], items[0]["name"])):
+            self.show_event(3.0, kind="pill", icon="dialog-information-symbolic", text="No encontré su ventana")
 
     def open_teams(self):
         if not launch_desktop(TEAMS_APP):

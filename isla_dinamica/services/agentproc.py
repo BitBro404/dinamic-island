@@ -4,7 +4,7 @@ import os
 # clave → (nombre, icono, ejecutables)
 AGENTS = {"claude": ("Claude", "claude-desktop", ("claude",)),
           "codex": ("Codex", "codex", ("codex",)),
-          "opencode": ("OpenCode", "opencode", ("opencode",)),
+          "opencode": ("OpenCode", "opencode", ("opencode", "ai.opencode")),
           "gemini": ("Gemini", "gemini", ("gemini",)),
           "cursor": ("Cursor", "cursor", ("cursor", "cursor-agent")),
           "vscode": ("VS Code", "vscode", ("code", "code-insiders", "codium"))}

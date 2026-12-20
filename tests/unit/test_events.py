@@ -16,6 +16,7 @@ class FakeCore:
         self.weather = NS(data=None)
         from isla_dinamica.services.devnews import DevNews
         self.dev = DevNews()
+        self.ci = NS(told=lambda repo: repo == "o/avisado")
 
     def show_event(self, secs=3.0, **ev):
         self.shown.append(dict(ev, secs=secs))
@@ -67,6 +68,9 @@ class EventRouterTest(unittest.TestCase):
     def test_github_ci(self):
         self.ev.github("ci", {"repo": "o/r", "num": 3, "ci": "FAILURE", "url": "u"})
         self.assertEqual((self.last()["kind"], self.last()["title"]), ("alert", "CI falló · o/r#3"))
+        n = len(self.core.shown)
+        self.ev.github("ci", {"repo": "o/avisado", "num": 3, "ci": "FAILURE", "url": "u"})
+        self.assertEqual(len(self.core.shown), n)          # CI en vivo ya avisó de ese repo
 
     def test_github_inbox_alert_opens_thread(self):
         self.ev.github("inbox", {"kind": "PR", "title": "Nueva PR", "repo": "o/r", "reason": "repo que sigues",
