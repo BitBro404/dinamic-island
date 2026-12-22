@@ -1691,6 +1691,7 @@ fn usage_of<'a>(d: &'a AgentsData, key: &str) -> Option<&'a ag::Usage> {
     match key {
         "claude" => d.claude.as_ref(),
         "codex" => d.codex.as_ref(),
+        "opencode" => d.opencode.as_ref(),
         _ => None,
     }
 }
@@ -1712,6 +1713,8 @@ impl View for AgentsView {
         });
         let rows: Vec<_> = AG_TOOLS
             .iter()
+            // Claude se mide por su cuota del plan (abajo), no por tokens
+            .filter(|(key, _)| *key != "claude")
             .filter_map(|(key, name)| {
                 let u = usage_of(d, key)?;
                 let title = format!(
@@ -1729,7 +1732,7 @@ impl View for AgentsView {
                 add(row(icon, title, sub, None, None, None).upcast_ref());
             }
             if rows.is_empty() {
-                add(&empty(if *read { "No hay datos de Claude Code ni Codex" } else { "Leyendo…" }));
+                add(&empty(if *read { "Sin consumo de Codex ni OpenCode" } else { "Leyendo…" }));
             }
         });
         let mut lines = Vec::new();

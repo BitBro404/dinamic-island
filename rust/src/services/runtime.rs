@@ -658,6 +658,27 @@ impl Runtime {
         core.set_pomo(left, self.pomo.running);
     }
 
+    /// Activa la ventana del agente: primero el que espera, si no cualquiera en marcha (solo KDE).
+    fn agent_focus(&mut self, key: &str) {
+        let mut pids: Vec<u32> = self.wait.waiting.iter().filter(|w| w.agent == key).filter_map(|w| w.pid).collect();
+        pids.extend(agents::pids_of(Path::new("/proc"), my_uid(), key));
+        if pids.is_empty() {
+            return self.aviso(3.0, "dialog-information-symbolic", "Ese agente ya no está en marcha", None);
+        }
+        if !std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().contains("KDE") {
+            return self.aviso(3.0, "dialog-information-symbolic", "Traer la ventana al frente solo funciona en KDE", None);
+        }
+        let mut chain: Vec<u32> = Vec::new();
+        for p in pids {
+            for a in agents::ancestors(Path::new("/proc"), p) {
+                if !chain.contains(&a) {
+                    chain.push(a);
+                }
+            }
+        }
+        std::thread::spawn(move || kwin_run(&agents::kwin_focus_script(&chain)));
+    }
+
     fn aviso(&mut self, secs: f64, icon: &str, texto: &str, accent: Option<&str>) {
         let mut n = Notice::pill(icon, texto, accent);
         n.cat = Some("system");
@@ -1445,6 +1466,7 @@ impl Runtime {
                 self.core.borrow_mut().changed("reminders");
             }
             Cmd::Copy(text) => copy_text(text),
+            Cmd::AgentFocus(key) => self.agent_focus(&key),
             Cmd::ClipDel(text) => self.remove_clipboard(&text),
             Cmd::ClipClear => self.clear_clipboard(),
             Cmd::FxRefresh => self.refresh_fx(),
@@ -1917,6 +1939,29 @@ fn copy_text(text: String) {
 }
 
 /// Usuario de la isla: dueño de `/proc/self` (sin `unsafe` ni libc).
+/// Carga un script en KWin por D-Bus, lo ejecuta y lo descarga.
+fn kwin_run(script: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let path = format!("{dir}/isla-foco.js");
+    let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(script.as_bytes())
+    });
+    if ok.is_err() {
+        return;
+    }
+    let q = |args: &[&str]| exec::output("qdbus6", args, &[]).ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let name = "isla-foco";
+    q(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", name]);
+    if let Some(id) = q(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", &path, name]).filter(|i| i.parse::<i32>().is_ok_and(|n| n >= 0)) {
+        q(&["org.kde.KWin", &format!("/Scripting/Script{id}"), "org.kde.kwin.Script.run"]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    q(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", name]);
+    let _ = std::fs::remove_file(&path);
+}
+
 fn my_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)

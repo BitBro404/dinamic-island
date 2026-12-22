@@ -182,6 +182,13 @@ Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte
 - [x] Burbuja de música: ya existía en Rust (la nota pendiente de 4.4 estaba desactualizada).
 - [x] Isla pegada al borde superior en ambos monitores aunque haya barra de KDE (`set_exclusive_zone(-1)`).
 
+### 11. OpenCode y ventana del agente (2026-12-22), validado por el usuario
+
+- [x] Clic en la burbuja de un agente que espera: KWin activa la ventana de su proceso o de un padre (solo KDE).
+- [x] OpenCode: tokens de hoy/7/30 días con `sqlite3 -readonly` sobre `~/.local/share/opencode/opencode.db`
+      (tabla `session_message`; nunca se leen las tablas de credenciales).
+- [x] Claude se mide solo por la cuota del plan; Consumo queda para Codex y OpenCode.
+
 ## Verificación
 
 Pruebas unitarias por función pura, capturas por fase y `--doctor`. Las 6 pruebas desactualizadas se corrigen en la fase 1.
