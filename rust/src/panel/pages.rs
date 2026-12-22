@@ -173,6 +173,21 @@ fn with_thumb(row: &gtk::Box, path: &str) {
     parent.reorder_child(&art.area, 0);
 }
 
+/// Ruedita girando y un texto: algo está en curso (git o GitHub).
+fn working(text: &str) -> gtk::Box {
+    let b = gtk::Box::new(Orientation::Horizontal, 6);
+    b.set_valign(Align::Center);
+    let sp = gtk::Spinner::new();
+    sp.set_size_request(16, 16);
+    sp.start();
+    b.pack_start(&sp, false, false, 0);
+    if !text.is_empty() {
+        b.pack_start(&label(text, Some("dim small")), false, false, 0);
+    }
+    b.set_tooltip_text(Some(if text.is_empty() { "Trabajando…" } else { text }));
+    b
+}
+
 fn row(
     icon: &str,
     title: &str,
@@ -2055,7 +2070,7 @@ impl View for PrView {
         let (v, cmd) = ((&self.cmd, &self.confirm, &self.msg), &self.cmd);
         self.list.fill((g.pr.clone(), busy), |(d, busy), add| {
             let Some(d) = d else {
-                add(&empty("Leyendo la PR…"));
+                add(working("Leyendo la PR de GitHub…").upcast_ref());
                 return;
             };
             let state = match (d.state.as_str(), d.draft) {
@@ -2082,6 +2097,8 @@ impl View for PrView {
                     line.pack_start(&big("object-merge-symbolic", "Fusionar", Some((format!("merge:{}", d.url), "Fusionar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "merge")), false, false, 0);
                 }
                 line.pack_start(&big("window-close-symbolic", "Cerrar", Some((format!("close:{}", d.url), "Cerrar la PR sin fusionar".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "close")), false, false, 0);
+            } else if *busy {
+                line.pack_start(&working("Enviando a GitHub…"), false, false, 0);
             }
             add(line.upcast_ref());
             let body: String = d.body.trim().chars().take(1500).collect();
@@ -2224,7 +2241,7 @@ impl View for RepoView {
         let (v, open, now, cmd, target) = ((&self.cmd, &self.confirm, &self.msg), &self.open, c.now, &self.cmd, &self.target);
         self.list.fill((det, busy, prs, ci), |(det, busy, prs, ci), add| {
             let Some(d) = det else {
-                add(&empty("Leyendo el repo…"));
+                add(working("Leyendo el repo…").upcast_ref());
                 return;
             };
             let p = d.path.clone();
@@ -2251,7 +2268,10 @@ impl View for RepoView {
             head.set_tooltip_text(Some(&crate::dev::gitwatch::short(&d.path)));
             add(head.upcast_ref());
             let line = big_line();
-            if busy.is_none() {
+            if let Some(op) = busy {
+                let what = match *op { "pull" => "Bajando…", "push" => "Subiendo…", "commit" => "Haciendo commit…", "switch" => "Cambiando de rama…", "merge" => "Fusionando…", "stash" => "Stash…", _ => "Trabajando…" };
+                line.pack_start(&working(what), false, false, 0);
+            } else {
                 if d.behind > 0 {
                     line.pack_start(&big("go-down-symbolic", "Pull", None, v, Cmd::GitSync(p.clone(), "pull")), false, false, 0);
                 }
@@ -2903,7 +2923,9 @@ impl View for ProjectsView {
             };
             let mine_actions = |p: &crate::dev::github::Pr| {
                 let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                if !g.busy.contains(&p.url) {
+                if g.busy.contains(&p.url) {
+                    extra.pack_start(&working("Enviando…"), false, false, 0);
+                } else {
                     if p.review.as_deref() == Some("APPROVED") && !p.draft {
                         extra.pack_start(&pr_act(p, "merge", "object-merge-symbolic", "Fusionar", pending), false, false, 0);
                     }
@@ -2966,7 +2988,9 @@ impl View for ProjectsView {
                 }
                 for p in &g.review {
                     let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                    if !g.busy.contains(&p.url) {
+                    if g.busy.contains(&p.url) {
+                        extra.pack_start(&working("Enviando…"), false, false, 0);
+                    } else {
                         extra.pack_start(&pr_act(p, "approve", "emblem-ok-symbolic", "Aprobar", pending), false, false, 0);
                     }
                     add(pr_row(p, false, Some(extra)).upcast_ref());
@@ -3024,7 +3048,9 @@ impl View for ProjectsView {
 
                 // a la vista: bajar y subir sin entrar
                 let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                if syncing.is_none() {
+                if syncing.is_some() {
+                    extra.pack_start(&working(""), false, false, 0);
+                } else {
                     if s.behind > 0 {
                         extra.pack_start(&icon_button("go-down-symbolic", &format!("Bajar {} (git pull --ff-only)", s.behind), &open, Cmd::GitSync(s.path.clone(), "pull")), false, false, 0);
                     }
