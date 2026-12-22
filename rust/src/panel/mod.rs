@@ -53,6 +53,10 @@ pub enum Cmd {
     ServerRestart(u16),
     DockerStop(String),
     DockerRestart(String),
+    /// SIGTERM al dueño de un puerto (otros puertos).
+    PortKill(u16),
+    /// Abre la terminal con los logs de un grupo Docker.
+    DockerLogs(String),
     Relaunch(usize),
     Forget(usize),
     OpenWeb(String),

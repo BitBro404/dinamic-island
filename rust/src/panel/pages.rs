@@ -27,9 +27,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 22] = [
+const READY: [&str; 24] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "fx", "agents", "agent_wait", "servers", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1755,7 +1755,7 @@ fn ctrl(icon: &str, tip: &str, f: impl Fn() + 'static) -> gtk::Button {
 struct ServersView {
     frame: Frame,
     cmd: OnCmd,
-    list: List<(DevServers, Option<String>)>,
+    list: List<(DevServers, (Vec<crate::dev::servers::Port>, bool))>,
     hint: Label,
     confirm: Confirm,
 }
@@ -1809,10 +1809,11 @@ impl View for ServersView {
         if self.confirm.pending(6).is_none() {
             self.hint.set_text(&d.hint);
         }
-        let data = ((d.servers.clone(), d.docker.clone(), d.stopped.clone()), None);
+        let logs = c.features.iter().any(|(k, on)| *k == "containers" && *on);
+        let data = ((d.servers.clone(), d.docker.clone(), d.stopped.clone()), (d.ports.clone(), logs));
         let v = (&self.cmd, &self.confirm, &self.hint);
         let h24 = c.clock24;
-        self.list.fill(data, |((rows, docker, stopped), _), add| {
+        self.list.fill(data, |((rows, docker, stopped), (ports, logs)), add| {
             let running = rows.len() + docker.len();
             if running > 0 && !stopped.is_empty() {
                 add(label(&format!("CORRIENDO · {running}"), Some("section")).upcast_ref());
@@ -1852,6 +1853,9 @@ impl View for ServersView {
                 if let Some(u) = &g.url {
                     extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(u.clone())), false, false, 0);
                 }
+                if *logs {
+                    extra.pack_start(&icon_button("utilities-terminal-symbolic", "Ver logs en la terminal", v.0, Cmd::DockerLogs(g.key.clone())), false, false, 0);
+                }
                 let ask = format!("Vuelve a pulsar ↻ para reiniciar {} (docker restart)", g.name);
                 let b = confirm_button("view-refresh-symbolic", "Reiniciar (docker restart)", format!("drestart:{}", g.key), ask, v, Cmd::DockerRestart(g.key.clone()));
                 extra.pack_start(&b, false, false, 0);
@@ -1865,6 +1869,26 @@ impl View for ServersView {
             }
             if running == 0 {
                 add(&empty("No hay servidores de desarrollo corriendo"));
+            }
+            if !ports.is_empty() {
+                add(label(&format!("OTROS PUERTOS · {}", ports.len()), Some("section")).upcast_ref());
+            }
+            for p in ports {
+                let who = match (&p.comm, p.pid) {
+                    (Some(c), Some(pid)) => format!("{c} · pid {pid}"),
+                    _ => "otro usuario o el sistema".into(),
+                };
+                let sub = format!("{who} · {}", if p.public { "abierto a la red" } else { "solo este equipo" });
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                let url = format!("http://localhost:{}", p.port);
+                extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(url)), false, false, 0);
+                if p.pid.is_some() {
+                    let ask = format!("Vuelve a pulsar ■ para cerrar el programa del puerto {}", p.port);
+                    let b = confirm_button("process-stop-symbolic", "Cerrar el programa (pide confirmación)", format!("kill:{}", p.port), ask, v, Cmd::PortKill(p.port));
+                    extra.pack_start(&b, false, false, 0);
+                }
+                let r = row("network-transmit-receive-symbolic", &format!(":{}", p.port), &sub, p.public.then_some("orange"), None, Some(extra.upcast_ref()));
+                add(r.upcast_ref());
             }
             if !stopped.is_empty() {
                 add(label(&format!("DETENIDOS · {}", stopped.len()), Some("section")).upcast_ref());

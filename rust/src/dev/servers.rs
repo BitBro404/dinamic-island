@@ -201,20 +201,7 @@ pub fn parse_ss<I: ProcInspector>(text: &str, proc: &I) -> BTreeMap<u16, ServerI
                 continue;
             }
         }
-        let mut comm = None;
-        let mut pid = None;
-        if let Some(i) = line.find("users:((\"") {
-            let start = i + "users:((\"".len();
-            let rest = &line[start..];
-            if let Some(end) = rest.find('"') {
-                comm = Some(rest[..end].to_string());
-                if let Some(j) = rest[end..].find("pid=") {
-                    let digits = &rest[end + j + "pid=".len()..];
-                    let n: String = digits.chars().take_while(char::is_ascii_digit).collect();
-                    pid = n.parse().ok();
-                }
-            }
-        }
+        let (comm, pid) = owner(line);
         let mut comm = comm.map(|c| runtime(&c, &pid.map_or_else(String::new, |p| proc.exe(p))));
         if comm.as_ref().is_some_and(|c| c.is_none()) {
             continue;
@@ -410,6 +397,64 @@ pub fn docker_groups(containers: &[Container]) -> BTreeMap<String, DockerGroup> 
         g.url = g.port.map(|p| format!("http://localhost:{p}"));
     }
     groups
+}
+
+/// Programa y pid de una línea de `ss -p` (solo salen si el proceso es tuyo).
+fn owner(line: &str) -> (Option<String>, Option<u32>) {
+    let Some(i) = line.find("users:((\"") else { return (None, None) };
+    let rest = &line[i + "users:((\"".len()..];
+    let Some(end) = rest.find('"') else { return (None, None) };
+    let pid = rest[end..].find("pid=").and_then(|j| {
+        let n: String = rest[end + j + 4..].chars().take_while(char::is_ascii_digit).collect();
+        n.parse().ok()
+    });
+    (Some(rest[..end].to_string()), pid)
+}
+
+/// Un puerto TCP a la escucha cualquiera.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Port {
+    pub port: u16,
+    pub comm: Option<String>,
+    pub pid: Option<u32>,
+    /// Escucha en una dirección que no es de este equipo (red local, VPN o todas).
+    pub public: bool,
+}
+
+/// Todos los puertos de `ss -ltnpH`, uno por número.
+pub fn parse_ports(text: &str) -> Vec<Port> {
+    let mut by: BTreeMap<u16, Port> = BTreeMap::new();
+    for line in text.lines() {
+        let Some(addr) = line.split_whitespace().nth(3) else { continue };
+        let Some((host, p)) = addr.rsplit_once(':') else { continue };
+        let Ok(port) = p.parse::<u16>() else { continue };
+        let host = host.split('%').next().unwrap_or(host).trim_matches(|c| c == '[' || c == ']');
+        let (comm, pid) = owner(line);
+        let e = by.entry(port).or_insert(Port { port, ..Default::default() });
+        e.public |= !(host.starts_with("127.") || host == "::1");
+        if e.pid.is_none() && pid.is_some() {
+            (e.comm, e.pid) = (comm, pid);
+        }
+    }
+    by.into_values().collect()
+}
+
+/// Contenedores en bucle de reinicio.
+pub fn restarting(containers: &[Container]) -> Vec<String> {
+    containers.iter().filter(|c| c.state == "restarting").map(|c| c.name.clone()).collect()
+}
+
+/// argv para seguir los logs de un grupo: el proyecto de compose entero o el contenedor suelto.
+pub fn logs_argv(g: &DockerGroup) -> Option<Vec<String>> {
+    let tail = ["logs", "-f", "--tail", "200"].map(String::from);
+    if g.kind == "Docker Compose" {
+        valid_container_name(&g.name).then(|| {
+            ["docker", "compose", "-p", &g.name].iter().map(|s| s.to_string()).chain(tail).collect()
+        })
+    } else {
+        let c = g.containers.first().filter(|c| valid_container_name(c))?;
+        Some(std::iter::once("docker".to_string()).chain(tail).chain(["--".into(), c.clone()]).collect())
+    }
 }
 
 /// Quita de `ss` los puertos que ya salen como proyecto Docker.
@@ -846,5 +891,27 @@ mod tests {
         );
         assert!(valid_container_name("web_1"));
         assert!(!valid_container_name("-v"));
+    }
+
+    #[test]
+    fn puertos_y_contenedores() {
+        let ss = "LISTEN 0 4096 127.0.0.1:8080 0.0.0.0:*\n\
+LISTEN 0 512 127.0.0.1:41605 0.0.0.0:* users:((\"claude\",pid=31507,fd=38))\n\
+LISTEN 0 50 *:1716 *:* users:((\"kdeconnectd\",pid=4107,fd=16))\n\
+LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*\n\
+LISTEN 0 4096 [::1]:631 [::]:*\n\
+LISTEN 0 4096 100.110.73.54%tailscale0:631 0.0.0.0:*\n";
+        let p = parse_ports(ss);
+        assert_eq!(p.iter().map(|p| p.port).collect::<Vec<_>>(), [53, 631, 1716, 8080, 41605]);
+        assert_eq!(p[4], Port { port: 41605, comm: Some("claude".into()), pid: Some(31507), public: false });
+        assert!(p[1].public && p[2].public && !p[0].public && !p[3].public);
+        let c = |name: &str, state: &str, project: &str| Container { name: name.into(), state: state.into(), project: project.into(), ..Default::default() };
+        assert_eq!(restarting(&[c("a", "running", ""), c("b", "restarting", "")]), ["b"]);
+        let g = docker_groups(&[c("web-1", "running", "tienda")]);
+        assert_eq!(logs_argv(&g["docker:tienda"]).unwrap().join(" "), "docker compose -p tienda logs -f --tail 200");
+        let g = docker_groups(&[c("redis", "running", "")]);
+        assert_eq!(logs_argv(&g["docker:redis"]).unwrap().join(" "), "docker logs -f --tail 200 -- redis");
+        let bad = DockerGroup { kind: "Docker".into(), containers: vec!["-v".into()], ..Default::default() };
+        assert!(logs_argv(&bad).is_none());
     }
 }

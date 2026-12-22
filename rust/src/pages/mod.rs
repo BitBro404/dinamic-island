@@ -254,6 +254,16 @@ pub static FEATURES: &[Feature] = &[
         desc: "Burbuja y aviso cuando Claude termina o te pregunta algo (Codex: solo al terminar)",
     },
     Feature {
+        key: "ports",
+        title: "Puertos",
+        desc: "En Servidores, todos los demás puertos abiertos: qué programa los usa, si están abiertos a la red, abrir y cerrar",
+    },
+    Feature {
+        key: "containers",
+        title: "Contenedores",
+        desc: "Aviso si un contenedor se reinicia sin parar y botón para ver sus logs en la terminal",
+    },
+    Feature {
         key: "ci",
         title: "CI en vivo",
         desc: "Checks de GitHub de la rama actual de tus proyectos; si falla, avisa con el paso que falló",

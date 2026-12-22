@@ -258,6 +258,8 @@ pub struct DevInfo {
     /// Repo → «pull» | «push» en curso.
     pub syncing: Vec<(String, &'static str)>,
     pub gh: GhInfo,
+    /// Puertos a la escucha que no salen como servidor.
+    pub ports: Vec<crate::dev::servers::Port>,
     /// CI en vivo de la rama actual de cada repo.
     pub ci: Vec<crate::dev::ci::Item>,
 }
