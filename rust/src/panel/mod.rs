@@ -318,6 +318,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
                 body: n.body.clone(),
                 time: n.time,
                 ms: n.ms.clone(),
+                image: n.image.clone(),
             })
             .collect(),
         tasks: crate::ui::bubbles::activities(core, now, core.timer_remaining(std::time::Instant::now())),

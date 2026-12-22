@@ -153,6 +153,26 @@ impl Toggle {
 }
 
 /// Fila de lista: icono, título, subtítulo, clic opcional y un control al final.
+/// Cambia el icono de una fila por la miniatura de `path` (recortada en cuadrado y redondeada).
+fn with_thumb(row: &gtk::Box, path: &str) {
+    let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 96, 96, true) else { return };
+    let s = pb.width().min(pb.height());
+    let pb = pb.new_subpixbuf((pb.width() - s) / 2, (pb.height() - s) / 2, s, s);
+    fn first_image(w: &Widget) -> Option<gtk::Image> {
+        if let Ok(i) = w.clone().downcast::<gtk::Image>() {
+            return Some(i);
+        }
+        w.downcast_ref::<gtk::Container>()?.children().iter().find_map(first_image)
+    }
+    let Some(img) = first_image(row.upcast_ref()) else { return };
+    let Some(parent) = img.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else { return };
+    let art = crate::ui::widgets::Art::new(28, 7);
+    art.set_pixbuf(Some(pb));
+    parent.remove(&img);
+    parent.pack_start(&art.area, false, false, 0);
+    parent.reorder_child(&art.area, 0);
+}
+
 fn row(
     icon: &str,
     title: &str,
@@ -3346,7 +3366,11 @@ impl View for NotifsView {
                 let rm = icon_button("window-close-symbolic", "Quitar", &cmd, Cmd::NotifRemove(i));
                 let c2 = cmd.clone();
                 let click = Box::new(move || send(&c2, Cmd::NotifOpen(i))) as Box<dyn Fn()>;
-                add(row(&n.icon, title, &sub, None, Some(click), Some(rm.upcast_ref())).upcast_ref());
+                let w = row(&n.icon, title, &sub, None, Some(click), Some(rm.upcast_ref()));
+                if let Some(p) = &n.image {
+                    with_thumb(&w, p);
+                }
+                add(w.upcast_ref());
             }
             if rows.is_empty() {
                 add(&empty("No hay notificaciones"));

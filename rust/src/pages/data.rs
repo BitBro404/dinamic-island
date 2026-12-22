@@ -217,6 +217,7 @@ pub struct NotifRow {
     pub time: f64,
     /// teams | outlook
     pub ms: Option<String>,
+    pub image: Option<String>,
 }
 
 /// Lo que la página Pomodoro necesita del servicio (que usa `Instant` interno).
