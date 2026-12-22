@@ -15,6 +15,7 @@ use gtk::gio;
 use gtk::prelude::*;
 use gtk::{Align, Label, Orientation, PolicyType, Switch, Widget};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 const BLUE: (f64, f64, f64) = (0.04, 0.52, 1.0);
@@ -1852,9 +1853,11 @@ fn ctrl(icon: &str, tip: &str, f: impl Fn() + 'static) -> gtk::Button {
 struct ServersView {
     frame: Frame,
     cmd: OnCmd,
-    list: List<(DevServers, (Vec<crate::dev::servers::Port>, bool))>,
+    list: List<(DevServers, (Vec<crate::dev::servers::Port>, bool, Option<bool>))>,
     hint: Label,
     confirm: Confirm,
+    /// Desplegables abiertos o cerrados por el usuario.
+    open: Rc<RefCell<HashMap<String, bool>>>,
 }
 
 type DevServers = (
@@ -1873,8 +1876,65 @@ impl ServersView {
         hint.set_xalign(0.5);
         hint.set_line_wrap(true);
         frame.add(&hint);
-        Self { frame, cmd: cmd.clone(), list, hint, confirm: Confirm::default() }
+        Self { frame, cmd: cmd.clone(), list, hint, confirm: Confirm::default(), open: Rc::default() }
     }
+}
+
+/// Desplegable que recuerda si estaba abierto entre repintados de la lista.
+fn fold(title: &Widget, child: &Widget, key: &str, default: bool, open: &Rc<RefCell<HashMap<String, bool>>>) -> gtk::Expander {
+    let e = gtk::Expander::new(None);
+    e.set_label_widget(Some(title));
+    e.add(child);
+    e.set_expanded(open.borrow().get(key).copied().unwrap_or(default));
+    let (open, key) = (open.clone(), key.to_string());
+    e.connect_expanded_notify(move |e| {
+        open.borrow_mut().insert(key.clone(), e.is_expanded());
+    });
+    e
+}
+
+fn info(b: &gtk::Box, text: &str) {
+    let l = plain(text, "dim small");
+    l.set_line_wrap(true);
+    l.set_xalign(0.0);
+    b.pack_start(&l, false, false, 0);
+}
+
+fn big_line() -> gtk::Box {
+    let line = gtk::Box::new(Orientation::Horizontal, 8);
+    line.set_halign(Align::Center);
+    line
+}
+
+/// Botón grande como los de Energía. Con `ask` (clave, aviso), el primer clic lo pone en rojo
+/// con «¿Seguro?» y solo el segundo, antes de 6 s, manda `c`.
+fn big(icon: &str, text: &str, ask: Option<(String, String)>, v: (&OnCmd, &Confirm, &Label), c: Cmd) -> gtk::Button {
+    let b = button("big", None, Some(text));
+    let inner = vbox(4);
+    inner.pack_start(&icon_image(icon, 22), false, false, 0);
+    let lb = plain(text, "small");
+    lb.set_xalign(0.5);
+    inner.pack_start(&lb, false, false, 0);
+    b.add(&inner);
+    let (cmd, confirm, hint, text) = (v.0.clone(), v.1.clone(), v.2.clone(), text.to_string());
+    b.connect_clicked(move |b| {
+        if let Some((key, msg)) = &ask {
+            if !confirm.ask(key, 6) {
+                b.style_context().add_class("confirm");
+                lb.set_text("¿Seguro?");
+                hint.set_text(msg);
+                let (b, lb, text) = (b.clone(), lb.clone(), text.clone());
+                gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(6), move || {
+                    b.style_context().remove_class("confirm");
+                    lb.set_text(&text);
+                });
+                return;
+            }
+            hint.set_text("");
+        }
+        send(&cmd, c.clone());
+    });
+    b
 }
 
 /// Botón que pide confirmación: el primer clic avisa en `hint`, el segundo manda `c`.
@@ -1907,105 +1967,151 @@ impl View for ServersView {
             self.hint.set_text(&d.hint);
         }
         let logs = c.features.iter().any(|(k, on)| *k == "containers" && *on);
-        let data = ((d.servers.clone(), d.docker.clone(), d.stopped.clone()), (d.ports.clone(), logs));
+        let data = ((d.servers.clone(), d.docker.clone(), d.stopped.clone()), (d.ports.clone(), logs, d.dockerd));
         let v = (&self.cmd, &self.confirm, &self.hint);
-        let h24 = c.clock24;
-        self.list.fill(data, |((rows, docker, stopped), (ports, logs)), add| {
-            let running = rows.len() + docker.len();
-            if running > 0 && !stopped.is_empty() {
-                add(label(&format!("CORRIENDO · {running}"), Some("section")).upcast_ref());
-            }
+        let (h24, open) = (c.clock24, &self.open);
+        let home = gtk::glib::home_dir().display().to_string();
+        let tilde = |p: &str| if p.starts_with(&home) { p.replacen(&home, "~", 1) } else { p.to_string() };
+        self.list.fill(data, |((rows, docker, stopped), (ports, logs, dockerd)), add| {
+            // puertos ocupados ahora: para decir cuál le tocaría a un servidor detenido
+            let busy: std::collections::BTreeSet<u16> =
+                rows.iter().map(|s| s.port).chain(docker.iter().flat_map(|g| g.ports.iter().copied())).chain(ports.iter().map(|p| p.port)).collect();
+            let who = |p: u16| {
+                rows.iter().find(|s| s.port == p).map(|s| s.name.clone())
+                    .or_else(|| docker.iter().find(|g| g.ports.contains(&p)).map(|g| g.name.clone()))
+                    .or_else(|| ports.iter().find(|x| x.port == p).and_then(|x| x.comm.clone()))
+                    .unwrap_or_else(|| "otro programa".into())
+            };
+            let dev = vbox(4);
             for s in rows {
-                let mut sub = crate::dev::servers::server_sub(s);
+                let mut sub = format!(":{} · {} · {}", s.port, s.kind, tilde(&s.cwd).rsplit('/').next().unwrap_or(""));
                 if let Some(t) = s.started {
                     sub.push_str(&format!(" · desde las {}", hm(t, h24)));
                 }
-                let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(s.url.clone())), false, false, 0);
+                let det = vbox(6);
+                info(&det, &format!("Carpeta: {}", tilde(&s.cwd)));
+                info(&det, &format!("Orden: {}", s.launch.as_ref().map_or(s.cmd.clone(), |l| l.join(" "))));
+                let line = big_line();
+                line.pack_start(&big("web-browser-symbolic", "Abrir", None, v, Cmd::OpenWeb(s.url.clone())), false, false, 0);
                 if s.mine {
-                    if let Some(l) = &s.launch {
-                        let tip = format!("Reiniciar: detener y volver a lanzar {}", l.join(" "));
-                        let ask = format!("Vuelve a pulsar ↻ para reiniciar el servidor del puerto {}", s.port);
-                        let b = confirm_button("view-refresh-symbolic", &tip, format!("restart:{}", s.port), ask, v, Cmd::ServerRestart(s.port));
-                        extra.pack_start(&b, false, false, 0);
+                    if s.launch.is_some() {
+                        let ask = format!("Vuelve a pulsar para reiniciar el servidor del :{}", s.port);
+                        line.pack_start(&big("view-refresh-symbolic", "Reiniciar", Some((format!("restart:{}", s.port), ask)), v, Cmd::ServerRestart(s.port)), false, false, 0);
                     }
-                    let ask = format!("Vuelve a pulsar ■ para detener el servidor del puerto {}", s.port);
-                    let tip = "Detener (pide confirmación); la isla recuerda el comando";
-                    let b = confirm_button("process-stop-symbolic", tip, format!("stop:{}", s.port), ask, v, Cmd::ServerStop(s.port));
-                    extra.pack_start(&b, false, false, 0);
+                    let ask = format!("Vuelve a pulsar para detenerlo; la isla recuerda cómo volver a lanzarlo");
+                    line.pack_start(&big("process-stop-symbolic", "Detener", Some((format!("stop:{}", s.port), ask)), v, Cmd::ServerStop(s.port)), false, false, 0);
+                } else {
+                    info(&det, "Es de otro usuario: solo puedes abrirlo");
                 }
-                let accent = s.mine.then_some("green");
-                let r = row("network-server-symbolic", &s.name, &sub, accent, None, Some(extra.upcast_ref()));
-                if let Some(l) = &s.launch {
-                    r.set_tooltip_text(Some(&format!("{}\nen {}", l.join(" "), s.cwd)));
-                }
-                add(r.upcast_ref());
+                det.pack_start(&line, false, false, 0);
+                let title = row("network-server-symbolic", &s.name, &sub, s.mine.then_some("green"), None, None);
+                dev.pack_start(&fold(title.upcast_ref(), det.upcast_ref(), &format!("s:{}", s.port), false, open), false, false, 0);
             }
             for g in docker {
                 let n = g.containers.len();
                 let what = if n <= 3 { g.services.join(", ") } else { format!("{n} contenedores") };
                 let port = g.port.map(|p| format!(":{p}")).unwrap_or_default();
                 let sub: Vec<&str> = [port.as_str(), g.kind.as_str(), what.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
-                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                let det = vbox(6);
+                info(&det, &format!("Contenedores: {}", g.containers.join(", ")));
+                if !g.images.is_empty() {
+                    info(&det, &format!("Imágenes: {}", g.images.join(", ")));
+                }
+                let line = big_line();
                 if let Some(u) = &g.url {
-                    extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(u.clone())), false, false, 0);
+                    line.pack_start(&big("web-browser-symbolic", "Abrir", None, v, Cmd::OpenWeb(u.clone())), false, false, 0);
                 }
                 if *logs {
-                    extra.pack_start(&icon_button("utilities-terminal-symbolic", "Ver logs en la terminal", v.0, Cmd::DockerLogs(g.key.clone())), false, false, 0);
+                    line.pack_start(&big("utilities-terminal-symbolic", "Logs", None, v, Cmd::DockerLogs(g.key.clone())), false, false, 0);
                 }
-                let ask = format!("Vuelve a pulsar ↻ para reiniciar {} (docker restart)", g.name);
-                let b = confirm_button("view-refresh-symbolic", "Reiniciar (docker restart)", format!("drestart:{}", g.key), ask, v, Cmd::DockerRestart(g.key.clone()));
-                extra.pack_start(&b, false, false, 0);
-                let ask = format!("Vuelve a pulsar ■ para detener {} (docker stop)", g.name);
-                let tip = "Detener (docker stop); la isla lo recuerda para volver a arrancarlo";
-                let b = confirm_button("process-stop-symbolic", tip, format!("dstop:{}", g.key), ask, v, Cmd::DockerStop(g.key.clone()));
-                extra.pack_start(&b, false, false, 0);
-                let r = row("application-x-addon-symbolic", &g.name, &sub.join(" · "), Some("green"), None, Some(extra.upcast_ref()));
-                r.set_tooltip_text(Some(&format!("Contenedores: {}", g.containers.join(", "))));
-                add(r.upcast_ref());
-            }
-            if running == 0 {
-                add(&empty("No hay servidores de desarrollo corriendo"));
-            }
-            if !ports.is_empty() {
-                add(label(&format!("OTROS PUERTOS · {}", ports.len()), Some("section")).upcast_ref());
-            }
-            for p in ports {
-                let who = match (&p.comm, p.pid) {
-                    (Some(c), Some(pid)) => format!("{c} · pid {pid}"),
-                    _ => "otro usuario o el sistema".into(),
-                };
-                let sub = format!("{who} · {}", if p.public { "abierto a la red" } else { "solo este equipo" });
-                let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                let url = format!("http://localhost:{}", p.port);
-                extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(url)), false, false, 0);
-                if p.pid.is_some() {
-                    let ask = format!("Vuelve a pulsar ■ para cerrar el programa del puerto {}", p.port);
-                    let b = confirm_button("process-stop-symbolic", "Cerrar el programa (pide confirmación)", format!("kill:{}", p.port), ask, v, Cmd::PortKill(p.port));
-                    extra.pack_start(&b, false, false, 0);
-                }
-                let r = row("network-transmit-receive-symbolic", &format!(":{}", p.port), &sub, p.public.then_some("orange"), None, Some(extra.upcast_ref()));
-                add(r.upcast_ref());
-            }
-            if !stopped.is_empty() {
-                add(label(&format!("DETENIDOS · {}", stopped.len()), Some("section")).upcast_ref());
+                let ask = format!("Vuelve a pulsar para reiniciar {} (docker restart)", g.name);
+                line.pack_start(&big("view-refresh-symbolic", "Reiniciar", Some((format!("drestart:{}", g.key), ask)), v, Cmd::DockerRestart(g.key.clone())), false, false, 0);
+                let ask = format!("Vuelve a pulsar para detener {} (docker stop); la isla lo recuerda", g.name);
+                line.pack_start(&big("process-stop-symbolic", "Detener", Some((format!("dstop:{}", g.key), ask)), v, Cmd::DockerStop(g.key.clone())), false, false, 0);
+                det.pack_start(&line, false, false, 0);
+                let title = row("application-x-addon-symbolic", &g.name, &sub.join(" · "), Some("green"), None, None);
+                dev.pack_start(&fold(title.upcast_ref(), det.upcast_ref(), &format!("d:{}", g.key), false, open), false, false, 0);
             }
             for (i, r) in stopped {
                 let cwd = r.cwd.clone().unwrap_or_default();
                 let folder = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(&cwd).to_string();
-                let port = r.port.map(|p| format!(":{p}")).unwrap_or_default();
                 let n = r.docker.len();
-                let what = if n > 0 { format!("{n} contenedor{}", if n == 1 { "" } else { "es" }) } else { folder.clone() };
-                let sub: Vec<&str> = [port.as_str(), what.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
-                let extra = gtk::Box::new(Orientation::Horizontal, 2);
-                let tip = if n > 0 { "Arrancar (docker start)".to_string() } else { format!("Relanzar {}", r.argv.join(" ")) };
-                extra.pack_start(&icon_button("media-playback-start-symbolic", &tip, v.0, Cmd::Relaunch(*i)), false, false, 0);
-                extra.pack_start(&icon_button("window-close-symbolic", "Olvidar", v.0, Cmd::Forget(*i)), false, false, 0);
+                let det = vbox(6);
+                let mut sub = vec!["detenido".to_string()];
+                if n > 0 {
+                    info(&det, &format!("docker start {}", r.docker.join(" ")));
+                } else {
+                    info(&det, &format!("Carpeta: {}", tilde(&cwd)));
+                    info(&det, &format!("Orden: {}", r.argv.join(" ")));
+                }
+                if let Some(p) = r.port {
+                    let next = crate::dev::servers::next_free(p, &busy);
+                    if next == p {
+                        sub.push(format!(":{p} libre"));
+                        info(&det, &format!("Volverá al :{p}, que está libre"));
+                    } else {
+                        sub.push(format!(":{p} ocupado → :{next}"));
+                        info(&det, &format!("El :{p} lo usa {}: le tocaría el :{next} (si busca el siguiente libre, como Vite)", who(p)));
+                    }
+                }
+                let line = big_line();
+                line.pack_start(&big("media-playback-start-symbolic", "Iniciar", None, v, Cmd::Relaunch(*i)), false, false, 0);
+                line.pack_start(&big("edit-delete-symbolic", "Olvidar", None, v, Cmd::Forget(*i)), false, false, 0);
+                det.pack_start(&line, false, false, 0);
                 let name = if r.name.is_empty() { &folder } else { &r.name };
+                if n == 0 && !folder.is_empty() && folder != *name {
+                    sub.push(folder.clone());
+                }
                 let icon = if n > 0 { "application-x-addon-symbolic" } else { "network-server-symbolic" };
-                let w = row(icon, name, &sub.join(" · "), None, None, Some(extra.upcast_ref()));
-                w.set_tooltip_text(Some(&if n > 0 { format!("docker start {}", r.docker.join(" ")) } else { format!("{}\nen {cwd}", r.argv.join(" ")) }));
-                add(w.upcast_ref());
+                let title = row(icon, name, &sub.join(" · "), None, None, None);
+                let key = format!("r:{}:{}", r.name, cwd);
+                dev.pack_start(&fold(title.upcast_ref(), det.upcast_ref(), &key, false, open), false, false, 0);
+            }
+            let n_dev = rows.len() + docker.len();
+            if n_dev + stopped.len() == 0 {
+                dev.pack_start(&empty("No hay servidores de desarrollo"), false, false, 0);
+            }
+            let title = label(&format!("DESARROLLO · {n_dev} en marcha · {} detenidos", stopped.len()), Some("section"));
+            add(fold(title.upcast_ref(), dev.upcast_ref(), "dev", true, open).upcast_ref());
+
+            if !ports.is_empty() {
+                let sys = vbox(4);
+                for p in ports {
+                    let who = match (&p.comm, p.pid) {
+                        (Some(c), Some(pid)) => format!("{c} · pid {pid}"),
+                        _ => "otro usuario o el sistema".into(),
+                    };
+                    let sub = format!("{who} · {}", if p.public { "abierto a la red" } else { "solo este equipo" });
+                    let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                    let url = format!("http://localhost:{}", p.port);
+                    extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(url)), false, false, 0);
+                    if p.pid.is_some() {
+                        let ask = format!("Vuelve a pulsar ■ para cerrar el programa del puerto {}", p.port);
+                        let b = confirm_button("process-stop-symbolic", "Cerrar el programa (pide confirmación)", format!("kill:{}", p.port), ask, v, Cmd::PortKill(p.port));
+                        extra.pack_start(&b, false, false, 0);
+                    }
+                    let r = row("network-transmit-receive-symbolic", &format!(":{}", p.port), &sub, p.public.then_some("orange"), None, Some(extra.upcast_ref()));
+                    sys.pack_start(&r, false, false, 0);
+                }
+                let title = label(&format!("SISTEMA · {} puertos", ports.len()), Some("section"));
+                add(fold(title.upcast_ref(), sys.upcast_ref(), "sys", false, open).upcast_ref());
+            }
+
+            if let Some(on) = dockerd {
+                let det = vbox(6);
+                let line = big_line();
+                if *on {
+                    let n: usize = docker.iter().map(|g| g.containers.len()).sum();
+                    info(&det, &format!("Suspenderlo detiene sus {n} contenedores y libera su memoria. Pide tu contraseña."));
+                    let ask = "Vuelve a pulsar para suspender Docker y sus contenedores".to_string();
+                    line.pack_start(&big("media-playback-pause-symbolic", "Suspender", Some(("dockerd".into(), ask)), v, Cmd::Dockerd(false)), false, false, 0);
+                } else {
+                    info(&det, "Suspendido: no gasta memoria. Reanúdalo cuando lo necesites.");
+                    line.pack_start(&big("media-playback-start-symbolic", "Reanudar", None, v, Cmd::Dockerd(true)), false, false, 0);
+                }
+                det.pack_start(&line, false, false, 0);
+                let title = label(&format!("DOCKER · {}", if *on { "en marcha" } else { "suspendido" }), Some("section"));
+                add(fold(title.upcast_ref(), det.upcast_ref(), "dockerd", true, open).upcast_ref());
             }
         });
     }

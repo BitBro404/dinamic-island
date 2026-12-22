@@ -57,6 +57,8 @@ pub enum Cmd {
     PortKill(u16),
     /// Abre la terminal con los logs de un grupo Docker.
     DockerLogs(String),
+    /// Reanudar (true) o suspender (false) el demonio de Docker.
+    Dockerd(bool),
     /// Logs / reinicio de una unidad systemd caída (nombre, de usuario).
     UnitLogs(String, bool),
     UnitRestart(String, bool),

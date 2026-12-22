@@ -258,6 +258,8 @@ pub struct DevInfo {
     /// Repo → «pull» | «push» en curso.
     pub syncing: Vec<(String, &'static str)>,
     pub gh: GhInfo,
+    /// Demonio de Docker en marcha; None si no está instalado.
+    pub dockerd: Option<bool>,
     /// Proyecto en el que estás trabajando.
     pub context: Option<crate::dev::context::Context>,
     /// Puertos a la escucha que no salen como servidor.

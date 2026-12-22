@@ -1451,6 +1451,7 @@ impl Runtime {
             Cmd::DockerRestart(key) => self.docker_verb(&key, "restart"),
             Cmd::PortKill(port) => self.port_kill(port),
             Cmd::DockerLogs(key) => self.docker_logs(&key),
+            Cmd::Dockerd(on) => self.dockerd(on),
             Cmd::UnitLogs(unit, user) => self.unit_logs(&unit, user),
             Cmd::UnitRestart(unit, user) => self.unit_restart(&unit, user),
             Cmd::HostAdd(text) => self.host_add(&text),
@@ -1915,6 +1916,8 @@ struct Servers {
     /// Puerto → comando que se relanza cuando el puerto quede libre.
     restart: HashMap<u16, srv::Recent>,
     docker_busy: std::collections::HashSet<String>,
+    /// Demonio de Docker: None si no está instalado.
+    dockerd: Option<bool>,
     hint: String,
     /// Puertos que no salen como servidor (interruptor «ports»).
     ports: Vec<srv::Port>,
@@ -2031,7 +2034,10 @@ impl Runtime {
                     .filter(|o| o.status.success())
                     .map(|o| srv::parse_docker_ps(&String::from_utf8_lossy(&o.stdout)));
                 let restarting = docker.as_deref().map(srv::restarting);
-                Some((items, docker.map(|c| srv::docker_groups(&c)), ports, restarting))
+                let dockerd = exec::output("systemctl", &["show", "-p", "LoadState", "-p", "ActiveState", "docker.service"], &[("LANG", "C")])
+                    .ok()
+                    .and_then(|o| srv::dockerd_state(&String::from_utf8_lossy(&o.stdout)));
+                Some((items, docker.map(|c| srv::docker_groups(&c)), ports, (restarting, dockerd)))
             })
             .await
             .ok()
@@ -2040,7 +2046,8 @@ impl Runtime {
             let mut rt = rt.borrow_mut();
             rt.sv.busy = false;
             match got {
-                Some((items, docker, ports, restarting)) => {
+                Some((items, docker, ports, (restarting, dockerd))) => {
+                    rt.sv.dockerd = dockerd;
                     rt.apply_servers(items, docker);
                     rt.apply_ports(ports, restarting);
                     if manual {
@@ -2284,6 +2291,35 @@ impl Runtime {
             core.services.ops = info;
             core.changed("ops");
         }
+    }
+
+    /// Suspende o reanuda el demonio de Docker (lo pidió el usuario; polkit pide la contraseña).
+    fn dockerd(&mut self, on: bool) {
+        if self.sv.dockerd.is_none() {
+            return;
+        }
+        self.sv.hint = if on { "Reanudando Docker…" } else { "Suspendiendo Docker… (puede pedir tu contraseña)" }.into();
+        self.publish_dev();
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let r = gio::spawn_blocking(move || {
+                let [cmd, args @ ..] = srv::dockerd_argv(on);
+                exec::output(cmd, &args, &[("LANG", "C")])
+            })
+            .await;
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            rt.sv.hint = match r {
+                Ok(Ok(o)) if o.status.success() => (if on { "Docker en marcha" } else { "Docker suspendido: libera su memoria" }).into(),
+                Ok(Ok(o)) => {
+                    let err = String::from_utf8_lossy(&o.stderr);
+                    format!("No se pudo: {}", err.lines().next().unwrap_or("¿cancelaste la contraseña?"))
+                }
+                _ => "No se pudo ejecutar systemctl".into(),
+            };
+            rt.scan_servers(false);
+            rt.publish_dev();
+        });
     }
 
     fn server_event(&mut self, kind: &str, name: &str, port: Option<u16>) {
@@ -2593,6 +2629,7 @@ impl Runtime {
             syncing: self.git.syncing.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             gh: self.gh_info(),
             ports: self.sv.ports.clone(),
+            dockerd: self.sv.dockerd,
             context: self.git.active.as_deref().and_then(|p| crate::dev::context::context(&self.git.repos, p, &self.gh.mine)),
             ci: {
                 let mut v: Vec<ci::Item> = self.ci.items.values().flatten().cloned().collect();
