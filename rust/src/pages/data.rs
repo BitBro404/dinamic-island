@@ -293,6 +293,8 @@ pub struct GhInfo {
     pub msg: Option<(String, &'static str)>,
     /// PR con una acción en curso (url).
     pub busy: Vec<String>,
+    /// PR abierta en su página de detalle.
+    pub pr: Option<crate::dev::github::PrDetail>,
 }
 
 /// Sistemas: servicios caídos, discos y hosts vigilados.
@@ -311,6 +313,8 @@ pub struct OpsInfo {
 pub struct ToolsInfo {
     pub pomo: PomoInfo,
     pub reminders: Vec<ReminderRow>,
+    /// Recordatorios que ya sonaron (texto, cuándo), para posponerlos o darlos por hechos.
+    pub reminders_fired: Vec<(String, f64)>,
     pub fx: FxInfo,
     pub weather: WeatherInfo,
 }
@@ -344,6 +348,8 @@ pub struct LiveCtx {
     pub weather: WeatherInfo,
     pub fx: FxInfo,
     pub reminders: Vec<ReminderRow>,
+    /// Recordatorios que ya sonaron (texto, cuándo), para posponerlos o darlos por hechos.
+    pub reminders_fired: Vec<(String, f64)>,
     pub notifs: Vec<NotifRow>,
     pub unread: u32,
     pub tasks: Vec<Activity>,

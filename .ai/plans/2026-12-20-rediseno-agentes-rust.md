@@ -195,6 +195,15 @@ Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte
       y se guardan como PNG 0600 en `$XDG_RUNTIME_DIR/isla-avisos` (16 nombres reutilizados).
 - [x] Pomodoro: enfoque, descanso, descanso largo, «largo cada» y seguir solo, guardados en la configuración.
 
+### 13. Flecos pendientes (2026-12-22), validado por el usuario
+
+- [x] Recordatorios que ya sonaron: posponer 5 min, 15 min, 1 h, mañana o darlos por hechos (una hora).
+- [x] Clima: barra de mínima a máxima por día contra el rango de la semana.
+- [x] Proyecto: stash (guardar, aplicar, borrar), fusionar ramas locales, traer ramas solo remotas, cancelar merge.
+- [x] PR: página de detalle (descripción, checks, revisiones) con aprobar, fusionar, cerrar y pedir cambios con texto.
+- [x] Agente en Konsole: se elige su pestaña por D-Bus antes de activar la ventana.
+- [ ] Forma de ventana en X11 sin compositor: sin hacer (la sesión es Wayland, no se puede probar).
+
 ## Verificación
 
 Pruebas unitarias por función pura, capturas por fase y `--doctor`. Las 6 pruebas desactualizadas se corrigen en la fase 1.

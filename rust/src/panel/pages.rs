@@ -1297,7 +1297,7 @@ struct RemindersView {
     cmd: OnCmd,
     entry: gtk::Entry,
     hint: Label,
-    list: List<Vec<(String, String, String, bool)>>,
+    list: List<(Vec<(String, String, String, bool)>, Vec<(String, f64)>)>,
     state: Rc<RefCell<RemindersState>>,
     /// Último aviso de «listo» o «falta texto»: gana a la pista hasta que se escriba.
     note: Rc<RefCell<Option<(String, &'static str)>>>,
@@ -1399,7 +1399,20 @@ impl View for RemindersView {
             .map(|(r, v)| (r.id.clone(), v.text.clone(), v.sub.clone(), v.soon))
             .collect();
         let header = s.header.clone();
-        self.list.fill(rows, |rows, add| {
+        let now = c.now;
+        self.list.fill((rows, c.reminders_fired.clone()), |(rows, fired), add| {
+            if !fired.is_empty() {
+                add(label("YA SONARON · POSPONER", Some("section")).upcast_ref());
+            }
+            for (text, at) in fired {
+                let line = gtk::Box::new(Orientation::Horizontal, 4);
+                for (t, m) in [("5 min", 5), ("15 min", 15), ("1 h", 60), ("Mañana", 24 * 60)] {
+                    line.pack_start(&cmd_button("chip", t, &self.cmd, Cmd::ReminderSnooze(text.clone(), m)), false, false, 0);
+                }
+                let done = icon_button("emblem-ok-symbolic", "Hecho", &self.cmd, Cmd::ReminderSnooze(text.clone(), 0));
+                add(row("alarm-symbolic", text, &format!("sonó {}", ago_long(*at, now)), Some("orange"), None, Some(done.upcast_ref())).upcast_ref());
+                add(line.upcast_ref());
+            }
             if !rows.is_empty() {
                 add(label(&header, Some("section")).upcast_ref());
             }
@@ -1539,7 +1552,7 @@ struct WeatherView {
     range: Label,
     tiles: Vec<(&'static str, Label)>,
     hours: List<Vec<(String, String, String, String)>>,
-    days: List<Vec<(String, String, String, String, String)>>,
+    days: List<Vec<(String, String, String, String, String, (f64, f64))>>,
     entry: gtk::Entry,
     status: Label,
 }
@@ -1670,10 +1683,13 @@ impl View for WeatherView {
             .days
             .iter()
             .zip(&s.days)
-            .map(|(x, (n, lo, hi, pop))| (n.clone(), x.kind.clone(), pop.clone(), lo.clone(), hi.clone()))
+            .map(|(x, (n, lo, hi, pop))| (n.clone(), x.kind.clone(), pop.clone(), lo.clone(), hi.clone(), (x.min, x.max)))
             .collect();
         self.days.fill(days, |days, add| {
-            for (name, kind, pop, lo, hi) in days {
+            // la barra de cada día se mide contra el rango de toda la semana
+            let gmin = days.iter().map(|d| d.5 .0).fold(f64::INFINITY, f64::min);
+            let gmax = days.iter().map(|d| d.5 .1).fold(f64::NEG_INFINITY, f64::max);
+            for (name, kind, pop, lo, hi, (tmin, tmax)) in days {
                 let line = gtk::Box::new(Orientation::Horizontal, 10);
                 let n = label(name, Some("subtitle"));
                 n.set_size_request(62, -1);
@@ -1685,11 +1701,50 @@ impl View for WeatherView {
                 p.set_size_request(34, -1);
                 line.pack_start(&p, false, false, 0);
                 line.pack_end(&label(hi, Some("subtitle")), false, false, 0);
+                line.pack_end(&temp_bar(*tmin, *tmax, gmin, gmax), false, false, 0);
                 line.pack_end(&label(lo, Some("dim")), false, false, 0);
                 add(line.upcast_ref());
             }
         });
     }
+}
+
+/// Tramo (inicio, fin) entre 0 y 1 de la temperatura del día dentro del rango de la semana.
+pub fn bar_span(lo: f64, hi: f64, gmin: f64, gmax: f64) -> (f64, f64) {
+    let r = (gmax - gmin).max(1.0);
+    let a = ((lo - gmin) / r).clamp(0.0, 1.0);
+    let b = ((hi - gmin) / r).clamp(a + 0.04, 1.0);
+    (a.min(0.96), b)
+}
+
+/// Barra de mínima a máxima del día, de azul (frío) a naranja (calor).
+fn temp_bar(lo: f64, hi: f64, gmin: f64, gmax: f64) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_size_request(90, 6);
+    area.set_valign(Align::Center);
+    area.set_tooltip_text(Some(&format!("{lo:.0}° a {hi:.0}°")));
+    let (a, b) = bar_span(lo, hi, gmin, gmax);
+    area.connect_draw(move |w, cr| {
+        let (ww, hh) = (w.allocated_width() as f64, w.allocated_height() as f64);
+        let r = hh / 2.0;
+        let pill = |x0: f64, x1: f64| {
+            cr.new_sub_path();
+            cr.arc(x0 + r, r, r, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
+            cr.arc(x1 - r, r, r, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+            cr.close_path();
+        };
+        pill(0.0, ww);
+        cr.set_source_rgba(0.5, 0.5, 0.55, 0.25);
+        let _ = cr.fill();
+        let g = gtk::cairo::LinearGradient::new(0.0, 0.0, ww, 0.0);
+        g.add_color_stop_rgb(0.0, 0.35, 0.62, 1.0);
+        g.add_color_stop_rgb(1.0, 1.0, 0.55, 0.2);
+        pill(a * ww, (b * ww).max(a * ww + hh));
+        let _ = cr.set_source(&g);
+        let _ = cr.fill();
+        gtk::glib::Propagation::Stop
+    });
+    area
 }
 
 /// Desarrollo: agentes y lista de tareas en curso.
@@ -1899,7 +1954,151 @@ fn find_dim(w: &Widget) -> Option<Label> {
 
 /// Servidores locales y proyectos git.
 pub fn dev2(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
-    vec![("servers", Box::new(ServersView::new(cmd))), ("projects", Box::new(ProjectsView::new(cmd))), ("repo", Box::new(RepoView::new(cmd)))]
+    vec![
+        ("servers", Box::new(ServersView::new(cmd))),
+        ("projects", Box::new(ProjectsView::new(cmd))),
+        ("repo", Box::new(RepoView::new(cmd))),
+        ("pr", Box::new(PrView::new(cmd))),
+    ]
+}
+
+/// Detalle de una PR: descripción, checks, revisiones y acciones (aprobar, pedir cambios, fusionar, cerrar).
+struct PrView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(Option<crate::dev::github::PrDetail>, bool)>,
+    msg: Label,
+    changes: gtk::Entry,
+    confirm: Confirm,
+    cur: Rc<RefCell<Option<(String, u64)>>>,
+}
+
+impl PrView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Pull request", "projects", None);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 380));
+        let line = gtk::Box::new(Orientation::Horizontal, 6);
+        let changes = gtk::Entry::new();
+        changes.set_placeholder_text(Some("Qué cambios pides…"));
+        line.pack_start(&changes, true, true, 0);
+        let go = button("chip", Some("Pedir cambios"), Some("Enviar una revisión que pide cambios con este texto"));
+        line.pack_start(&go, false, false, 0);
+        frame.add(&line);
+        let msg = label("", Some("dim small"));
+        msg.set_line_wrap(true);
+        frame.add(&msg);
+        let cur: Rc<RefCell<Option<(String, u64)>>> = Rc::default();
+        let run = {
+            let (cmd, cur, e) = (cmd.clone(), cur.clone(), changes.clone());
+            move || {
+                let t = e.text().trim().to_string();
+                if let (Some((r, n)), false) = (cur.borrow().clone(), t.is_empty()) {
+                    send(&cmd, Cmd::PrChanges(r, n, t));
+                    e.set_text("");
+                }
+            }
+        };
+        let r = run.clone();
+        changes.connect_activate(move |_| r());
+        go.connect_clicked(move |_| run());
+        Self { frame, cmd: cmd.clone(), list, msg, changes, confirm: Confirm::default(), cur }
+    }
+}
+
+impl View for PrView {
+    frame!();
+
+    fn leave(&self) {
+        self.confirm.clear();
+        self.changes.set_text("");
+    }
+
+    fn waiting(&self) -> bool {
+        self.confirm.pending(6).is_some()
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let g = &c.dev.gh;
+        *self.cur.borrow_mut() = g.pr.as_ref().map(|d| (d.repo.clone(), d.num));
+        if self.confirm.pending(6).is_none() {
+            match &g.msg {
+                Some((t, a)) => {
+                    self.msg.set_text(t);
+                    set_accent(&self.msg, Some(a));
+                }
+                None => self.msg.set_text(""),
+            }
+        }
+        let busy = g.pr.as_ref().is_some_and(|d| g.busy.contains(&d.url));
+        self.changes.set_sensitive(g.pr.as_ref().is_some_and(|d| d.state == "OPEN"));
+        let (v, cmd) = ((&self.cmd, &self.confirm, &self.msg), &self.cmd);
+        self.list.fill((g.pr.clone(), busy), |(d, busy), add| {
+            let Some(d) = d else {
+                add(&empty("Leyendo la PR…"));
+                return;
+            };
+            let state = match (d.state.as_str(), d.draft) {
+                ("MERGED", _) => ("fusionada", Some("green")),
+                ("CLOSED", _) => ("cerrada", Some("red")),
+                (_, true) => ("borrador", None),
+                _ => match d.review.as_str() {
+                    "APPROVED" => ("aprobada", Some("green")),
+                    "CHANGES_REQUESTED" => ("piden cambios", Some("orange")),
+                    _ => ("abierta, sin aprobar", Some("blue")),
+                },
+            };
+            let sub = format!("{}#{} · {} · {}", d.repo, d.num, d.author, state.0);
+            add(row("emblem-shared-symbolic", &d.title, &sub, state.1, None, None).upcast_ref());
+            let flow = label(&format!("{}  →  {}   ·   +{} −{} en {} archivos", d.head, d.base, d.additions, d.deletions, d.files), Some("dim"));
+            flow.set_xalign(0.0);
+            flow.set_tooltip_text(Some("Rama origen → rama destino"));
+            add(flow.upcast_ref());
+            let line = big_line();
+            line.pack_start(&big("web-browser-symbolic", "GitHub", None, v, Cmd::OpenWeb(d.url.clone())), false, false, 0);
+            if d.state == "OPEN" && !busy {
+                line.pack_start(&big("emblem-ok-symbolic", "Aprobar", Some((format!("approve:{}", d.url), "Aprobar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "approve")), false, false, 0);
+                if d.review == "APPROVED" && !d.draft {
+                    line.pack_start(&big("object-merge-symbolic", "Fusionar", Some((format!("merge:{}", d.url), "Fusionar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "merge")), false, false, 0);
+                }
+                line.pack_start(&big("window-close-symbolic", "Cerrar", Some((format!("close:{}", d.url), "Cerrar la PR sin fusionar".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "close")), false, false, 0);
+            }
+            add(line.upcast_ref());
+            let body: String = d.body.trim().chars().take(1500).collect();
+            let text = label(if body.is_empty() { "Sin descripción" } else { &body }, Some("small"));
+            text.set_line_wrap(true);
+            text.set_xalign(0.0);
+            text.set_selectable(true);
+            add(text.upcast_ref());
+            if !d.checks.is_empty() {
+                let bx = vbox(4);
+                for (name, st) in &d.checks {
+                    let (icon, accent) = match st.as_str() {
+                        "SUCCESS" | "NEUTRAL" | "SKIPPED" => ("emblem-ok-symbolic", Some("green")),
+                        "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" => ("dialog-error-symbolic", Some("red")),
+                        _ => ("emblem-synchronizing-symbolic", Some("orange")),
+                    };
+                    bx.pack_start(&row(icon, name, &st.to_lowercase(), accent, None, None), false, false, 0);
+                }
+                let bad = d.checks.iter().filter(|(_, s)| matches!(s.as_str(), "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT")).count();
+                let title = label(&format!("CHECKS · {}{}", d.checks.len(), if bad > 0 { format!(" · {bad} fallan") } else { String::new() }), Some("section"));
+                add(fold(title.upcast_ref(), bx.upcast_ref(), "checks", bad > 0, &Rc::default()).upcast_ref());
+            }
+            if !d.reviews.is_empty() {
+                add(label(&format!("REVISIONES · {}", d.reviews.len()), Some("section")).upcast_ref());
+                for (who, st) in &d.reviews {
+                    let (t, accent) = match st.as_str() {
+                        "APPROVED" => ("aprobó", Some("green")),
+                        "CHANGES_REQUESTED" => ("pidió cambios", Some("orange")),
+                        "COMMENTED" => ("comentó", None),
+                        _ => ("revisó", None),
+                    };
+                    add(row("avatar-default-symbolic", who, t, accent, None, None).upcast_ref());
+                }
+            }
+            let _ = cmd;
+        });
+    }
 }
 
 type RepoData = (Option<crate::dev::repo::RepoDetail>, Option<&'static str>, Vec<crate::dev::github::Pr>, Vec<crate::dev::ci::Item>);
@@ -2046,6 +2245,12 @@ impl View for RepoView {
             line.pack_start(&big("folder-open-symbolic", "Carpeta", None, v, Cmd::OpenFolder(p.clone())), false, false, 0);
             add(line.upcast_ref());
 
+            if d.merging {
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                extra.pack_start(&cmd_button("chip danger", "Cancelar merge", cmd, Cmd::GitMerge(p.clone(), "--abort".into())), false, false, 0);
+                add(row("dialog-warning-symbolic", "Merge a medias", "Resuelve los conflictos (en rojo), añádelos al stage y haz commit", Some("red"), None, Some(extra.upcast_ref())).upcast_ref());
+            }
+
             // cambios: stage, quitar y descartar
             let body = vbox(4);
             let staged = d.files.iter().filter(|f| f.staged()).count();
@@ -2099,12 +2304,41 @@ impl View for RepoView {
                     Box::new(move || send(&c2, Cmd::GitSwitch(p2.clone(), n.clone()))) as Box<dyn Fn()>
                 });
                 let (icon, accent) = if b.current { ("emblem-default-symbolic", Some("green")) } else { ("media-playlist-shuffle-symbolic", None) };
-                let w = row(icon, &b.name, &sub.join(" · "), accent, click, None);
+                let merge = (!b.current).then(|| {
+                    let ask = format!("Vuelve a pulsar para fusionar {} en {}", b.name, d.branch);
+                    confirm_button("object-merge-symbolic", &format!("Fusionar {} en {} (pide confirmación)", b.name, d.branch), format!("merge:{}", b.name), ask, v, Cmd::GitMerge(p.clone(), b.name.clone()))
+                });
+                let w = row(icon, &b.name, &sub.join(" · "), accent, click, merge.as_ref().map(|m| m.upcast_ref()));
                 w.set_tooltip_text(Some(if b.current { "Rama actual" } else { "Pulsa para cambiarte a esta rama" }));
                 body.pack_start(&w, false, false, 0);
             }
-            let title = label(&format!("RAMAS · {}", d.branches.len()), Some("section"));
+            for r in &d.remote_only {
+                let (c2, p2, n) = (cmd.clone(), p.clone(), r.clone());
+                let click = Box::new(move || send(&c2, Cmd::GitTrack(p2.clone(), n.clone()))) as Box<dyn Fn()>;
+                let w = row("network-server-symbolic", r, "solo en el remoto · pulsa para traerla y cambiarte", Some("blue"), Some(click), None);
+                body.pack_start(&w, false, false, 0);
+            }
+            let title = label(&format!("RAMAS · {}{}", d.branches.len(), if d.remote_only.is_empty() { String::new() } else { format!(" · {} remotas", d.remote_only.len()) }), Some("section"));
             add(fold(title.upcast_ref(), body.upcast_ref(), "branches", false, open).upcast_ref());
+
+            // stash: guardar cambios a un lado y recuperarlos
+            if !d.stashes.is_empty() || !d.files.is_empty() {
+                let body = vbox(4);
+                if !d.files.is_empty() {
+                    let line = gtk::Box::new(Orientation::Horizontal, 6);
+                    line.pack_start(&cmd_button("chip", "Guardar cambios en el stash", cmd, Cmd::GitStash(p.clone(), "push", String::new())), false, false, 0);
+                    body.pack_start(&line, false, false, 0);
+                }
+                for (r, m) in &d.stashes {
+                    let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                    extra.pack_start(&icon_button("document-revert-symbolic", "Aplicar y quitar del stash (pop)", cmd, Cmd::GitStash(p.clone(), "pop", r.clone())), false, false, 0);
+                    let ask = format!("Vuelve a pulsar para borrar {r} (no se puede recuperar)");
+                    extra.pack_start(&confirm_button("edit-delete-symbolic", "Borrar (pide confirmación)", format!("drop:{r}"), ask, v, Cmd::GitStash(p.clone(), "drop", r.clone())), false, false, 0);
+                    body.pack_start(&row("folder-download-symbolic", m, r, None, None, Some(extra.upcast_ref())), false, false, 0);
+                }
+                let title = label(&format!("STASH · {}", d.stashes.len()), Some("section"));
+                add(fold(title.upcast_ref(), body.upcast_ref(), "stash", false, open).upcast_ref());
+            }
 
             // historial
             let body = vbox(4);
@@ -2206,8 +2440,8 @@ impl View for RepoView {
                 }
                 for pr in prs {
                     let (sub, accent) = crate::dev::github::describe(pr, true, now as i64);
-                    let (c2, url) = (cmd.clone(), pr.url.clone());
-                    let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
+                    let (c2, repo, num) = (cmd.clone(), pr.repo.clone(), pr.num);
+                    let click = Box::new(move || send(&c2, Cmd::PrOpen(repo.clone(), num))) as Box<dyn Fn()>;
                     body.pack_start(&row("emblem-shared-symbolic", &pr.title, &sub, accent, Some(click), None), false, false, 0);
                 }
                 let title = label(&format!("GITHUB · {} PR", prs.len()), Some("section"));
@@ -2641,9 +2875,11 @@ impl View for ProjectsView {
             let now_i = now as i64;
             let pr_row = |p: &crate::dev::github::Pr, mine: bool, extra: Option<gtk::Box>| {
                 let (sub, accent) = crate::dev::github::describe(p, mine, now_i);
-                let (c2, url) = (open.clone(), p.url.clone());
-                let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
-                row("emblem-shared-symbolic", &p.title, &sub, accent, Some(click), extra.as_ref().map(|e| e.upcast_ref()))
+                let (c2, repo, num) = (open.clone(), p.repo.clone(), p.num);
+                let click = Box::new(move || send(&c2, Cmd::PrOpen(repo.clone(), num))) as Box<dyn Fn()>;
+                let w = row("emblem-shared-symbolic", &p.title, &sub, accent, Some(click), extra.as_ref().map(|e| e.upcast_ref()));
+                w.set_tooltip_text(Some("Pulsa para ver el detalle de la PR"));
+                w
             };
             let mine_actions = |p: &crate::dev::github::Pr| {
                 let extra = gtk::Box::new(Orientation::Horizontal, 2);

@@ -480,6 +480,10 @@ impl IslandWindow {
         }, ()));
         inner.panel.on_cmd(con!(|i, cmd| match cmd {
             Cmd::Go(page) => i.open(page),
+            Cmd::PrOpen(repo, num) => {
+                i.open("pr");
+                i.send(Ui::Cmd(Cmd::PrOpen(repo, num)));
+            }
             Cmd::RepoOpen(path) => {
                 i.open("repo");
                 i.send(Ui::Cmd(Cmd::RepoOpen(path)));

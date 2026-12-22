@@ -284,6 +284,8 @@ pub struct Runtime {
     weather_idx: usize,
     pomo: Pomodoro,
     reminders: Store,
+    /// Recordatorios que ya sonaron en la última hora (texto, cuándo).
+    fired: Vec<(String, f64)>,
     history: History,
     net_prev: Option<(f64, u64, u64, String)>,
     prev_status: Option<bool>,
@@ -355,6 +357,7 @@ impl Runtime {
             weather_idx: 0,
             pomo,
             reminders: Store::load(config_dir),
+            fired: Vec::new(),
             history: History::new(),
             net_prev: None,
             prev_status: None,
@@ -676,7 +679,10 @@ impl Runtime {
                 }
             }
         }
-        std::thread::spawn(move || kwin_run(&agents::kwin_focus_script(&chain)));
+        std::thread::spawn(move || {
+            konsole_tab(&chain);
+            kwin_run(&agents::kwin_focus_script(&chain));
+        });
     }
 
     fn aviso(&mut self, secs: f64, icon: &str, texto: &str, accent: Option<&str>) {
@@ -704,8 +710,22 @@ impl Runtime {
             }
             std::mem::take(&mut core.snoozed)
         };
+        let now = epoch();
+        let before = self.fired.len();
+        self.fired.retain(|(_, t)| now - t < 3600.0);
+        let mut changed = before != self.fired.len() || !due.is_empty();
+        for (r, _) in &due {
+            self.fired.retain(|(t, _)| *t != r.text);
+            self.fired.insert(0, (r.text.clone(), now));
+        }
+        self.fired.truncate(5);
         for (text, mins) in snoozed {
-            self.reminders.add(&text, Some(epoch() + f64::from(mins) * 60.0));
+            self.fired.retain(|(t, _)| *t != text);
+            self.reminders.add(&text, Some(now + f64::from(mins) * 60.0));
+            changed = true;
+        }
+        if changed {
+            self.core.borrow_mut().changed("reminders");
         }
         let proximo = self.reminders.items.first().map(|r| (r.at, r.text.clone()));
         let mut core = self.core.borrow_mut();
@@ -1467,6 +1487,15 @@ impl Runtime {
                 self.reminders.add(&text, at);
                 self.core.borrow_mut().changed("reminders");
             }
+            Cmd::ReminderSnooze(text, mins) => {
+                if self.fired.iter().any(|(t, _)| *t == text) {
+                    self.fired.retain(|(t, _)| *t != text);
+                    if mins > 0 {
+                        self.reminders.add(&text, Some(epoch() + f64::from(mins.min(7 * 24 * 60)) * 60.0));
+                    }
+                    self.core.borrow_mut().changed("reminders");
+                }
+            }
             Cmd::ReminderDel(id) => {
                 self.reminders.remove(&id);
                 self.core.borrow_mut().changed("reminders");
@@ -1525,7 +1554,10 @@ impl Runtime {
             | Cmd::GitSwitch(..)
             | Cmd::GitNewBranch(..)
             | Cmd::GitFetch(_)
-            | Cmd::GitPr(..)) => self.repo_cmd(c),
+            | Cmd::GitPr(..)
+            | Cmd::GitStash(..)
+            | Cmd::GitMerge(..)
+            | Cmd::GitTrack(..)) => self.repo_cmd(c),
             Cmd::GhRefresh => {
                 self.refresh_github();
                 self.refresh_deploys(true);
@@ -1590,6 +1622,25 @@ impl Runtime {
                 }
             }
             Cmd::PrAction(repo, num, action) => self.pr_action(repo, num, action),
+            Cmd::PrOpen(repo, num) => {
+                let known = [&self.gh.review, &self.gh.mine, &self.gh.theirs, &self.gh.merged].iter().any(|l| l.iter().any(|p| p.repo == repo && p.num == num));
+                if known {
+                    if self.gh.pr_open.as_ref() != Some(&(repo.clone(), num)) {
+                        self.gh.pr_detail = None;
+                    }
+                    self.gh.pr_open = Some((repo, num));
+                    self.gh.msg = None;
+                    self.publish_dev();
+                    self.load_pr();
+                }
+            }
+            Cmd::PrChanges(repo, num, body) => {
+                if body.trim().is_empty() {
+                    self.gh_msg("Escribe qué cambios pides".into(), "orange");
+                } else {
+                    self.pr_action_body(repo, num, "changes", body.chars().take(5000).collect());
+                }
+            }
             Cmd::GitRemoveFolder(f) => {
                 self.git.folders.retain(|x| *x != f);
                 self.git_msg(&format!("Ya no se vigila {f} (no se borró nada)"), "green");
@@ -1775,6 +1826,7 @@ impl Runtime {
                 at: r.at,
             })
             .collect();
+        c.reminders_fired = self.fired.clone();
         let f = &self.fx;
         c.fx = FxInfo {
             trm: f.trm,
@@ -1949,6 +2001,33 @@ fn copy_text(text: String) {
 }
 
 /// Usuario de la isla: dueño de `/proc/self` (sin `unsafe` ni libc).
+/// Si el agente corre en Konsole, deja delante su pestaña (por D-Bus de Konsole).
+fn konsole_tab(chain: &[u32]) {
+    let q = |args: &[&str]| exec::output("qdbus6", args, &[]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    for k in chain {
+        let comm = std::fs::read_to_string(format!("/proc/{k}/comm")).unwrap_or_default();
+        if comm.trim() != "konsole" {
+            continue;
+        }
+        let svc = format!("org.kde.konsole-{k}");
+        let Some(paths) = q(&[&svc]) else { continue };
+        let mut sessions = Vec::new();
+        for w in paths.lines().filter(|l| l.starts_with("/Windows/") && l[9..].chars().all(|c| c.is_ascii_digit())) {
+            let Some(list) = q(&[&svc, w, "org.kde.konsole.Window.sessionList"]) else { continue };
+            for sid in list.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+                let pid = q(&[&svc, &format!("/Sessions/{sid}"), "org.kde.konsole.Session.processId"]).and_then(|p| p.parse::<u32>().ok());
+                if let Some(pid) = pid {
+                    sessions.push((w.to_string(), sid, pid));
+                }
+            }
+        }
+        if let Some((w, sid)) = agents::konsole_pick(chain, &sessions) {
+            q(&[&svc, &w, "org.kde.konsole.Window.setCurrentSession", &sid.to_string()]);
+            return;
+        }
+    }
+}
+
 /// Carga un script en KWin por D-Bus, lo ejecuta y lo descarga.
 fn kwin_run(script: &str) {
     use std::os::unix::fs::OpenOptionsExt;
@@ -2110,7 +2189,14 @@ fn repo_detail(p: &str) -> crate::dev::repo::RepoDetail {
         .filter(|b| !b.is_empty())
         .or_else(|| ["main", "master"].iter().find(|b| branches.iter().any(|r| r.name == **b)).map(|b| b.to_string()))
         .unwrap_or_else(|| "main".into());
+    let stashes = git_out(p, &["stash", "list", "--format=%gd%x1f%s"], false).map(|o| repo::parse_stashes(&o)).unwrap_or_default();
+    let remote_only = git_out(p, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"], false)
+        .map(|o| repo::remote_only(&o, &branches))
+        .unwrap_or_default();
     repo::RepoDetail {
+        stashes,
+        remote_only,
+        merging: st.merging,
         path: p.into(),
         name: st.name.clone(),
         kind: st.kind.clone(),
@@ -2850,6 +2936,9 @@ struct Gh {
     deploys_loading: bool,
     /// Ya hubo una primera carga (antes no se avisa de lo viejo).
     deploys_first: bool,
+    /// PR abierta en su página y su detalle.
+    pr_open: Option<(String, u64)>,
+    pr_detail: Option<gh::PrDetail>,
 }
 
 /// CI en vivo de la rama actual de cada repo (dev/ci.rs).
@@ -3117,7 +3206,28 @@ impl Runtime {
             updated: self.gh.updated,
             msg: self.gh.msg.clone(),
             busy: self.gh.busy.iter().cloned().collect(),
+            pr: self.gh.pr_detail.clone().filter(|d| self.gh.pr_open.as_ref() == Some(&(d.repo.clone(), d.num))),
         }
+    }
+
+    /// Lee el detalle de la PR abierta con `gh pr view`.
+    fn load_pr(&mut self) {
+        let Some((repo, num)) = self.gh.pr_open.clone() else { return };
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let (r2, n) = (repo.clone(), num.to_string());
+            let out = gio::spawn_blocking(move || gh_run(&["pr", "view", &n, "-R", &r2, "--json", gh::PR_FIELDS])).await;
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            match out.unwrap_or_else(|_| Err("falló".into())) {
+                Ok(text) => {
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    rt.gh.pr_detail = gh::parse_pr_view(&repo, num, &v);
+                }
+                Err(e) => rt.gh_msg(e, "red"),
+            }
+            rt.publish_dev();
+        });
     }
 
     fn gh_msg(&mut self, text: String, accent: &'static str) {
@@ -3151,12 +3261,16 @@ impl Runtime {
     }
 
     fn pr_action(&mut self, repo: String, num: u64, action: &'static str) {
+        self.pr_action_body(repo, num, action, String::new());
+    }
+
+    fn pr_action_body(&mut self, repo: String, num: u64, action: &'static str, body: String) {
         let lists = [&self.gh.review, &self.gh.mine, &self.gh.theirs];
         let Some(p) = lists.iter().flat_map(|l| l.iter()).find(|p| p.repo == repo && p.num == num).cloned() else {
             return;
         };
         let info = self.gh.access.get(&repo).and_then(|r| r.clone());
-        let Some(argv) = gh::pr_action_argv(&p, action, "", info.as_ref()) else { return };
+        let Some(argv) = gh::pr_action_argv(&p, action, body.trim(), info.as_ref()) else { return };
         if !self.gh.busy.insert(p.url.clone()) {
             return;
         }
@@ -3177,6 +3291,7 @@ impl Runtime {
                     let done = gh::action_done(action).unwrap_or("Hecho");
                     rt.gh_msg(format!("{done}: {}#{}", p.repo, p.num), "green");
                     rt.refresh_github();
+                    rt.load_pr();
                 }
                 Err(e) => rt.gh_msg(e, "red"),
             }
@@ -3555,6 +3670,34 @@ impl Runtime {
                     self.publish_dev();
                 } else {
                     self.git_op(p, "switch", s(&["switch", "-c", &b]), format!("Rama nueva: {b}"));
+                }
+            }
+            Cmd::GitStash(p, op, r) if known(&p) => match op {
+                "push" if !d.files.is_empty() => {
+                    self.git_op(p, "stash", s(&["stash", "push", "--include-untracked"]), "Cambios guardados en el stash".into());
+                }
+                "pop" | "drop" if d.stashes.iter().any(|(x, _)| *x == r) => {
+                    let done = if op == "pop" { format!("Aplicado {r}") } else { format!("Borrado {r}") };
+                    self.git_op(p, "stash", s(&["stash", op, &r]), done);
+                }
+                _ => {}
+            },
+            Cmd::GitMerge(p, b) if known(&p) => {
+                if b == "--abort" {
+                    if d.merging {
+                        self.git_op(p, "merge", s(&["merge", "--abort"]), "Merge cancelado".into());
+                    }
+                } else if !d.files.iter().any(|f| f.staged() || f.unstaged()) && d.branches.iter().any(|r| r.name == b && !r.current) {
+                    let done = format!("{b} fusionada en {}", d.branch);
+                    self.git_op(p, "merge", s(&["merge", "--no-edit", &b]), done);
+                } else {
+                    self.git.msg = Some(("Haz commit o stash de tus cambios antes de fusionar".into(), "orange"));
+                    self.publish_dev();
+                }
+            }
+            Cmd::GitTrack(p, r) if known(&p) => {
+                if d.remote_only.contains(&r) {
+                    self.git_op(p, "switch", s(&["switch", "--track", &r]), format!("Ahora en {r} (copia local)"));
                 }
             }
             Cmd::GitFetch(p) if known(&p) => {

@@ -217,6 +217,32 @@ fn paginas_de_herramientas() {
     assert!(l.iter().any(|t| t.starts_with("CAMBIOS · 2 · 1 en stage")), "{l:?}");
     assert!(l.iter().any(|t| t == "PULL REQUEST · rust → main"), "{l:?}");
     assert!(l.iter().any(|t| t.contains("Sube tus 2 commits primero")), "{l:?}");
+    // stash y ramas remotas en la misma página
+    if let Some(d) = c.dev.detail.as_mut() {
+        d.stashes = vec![("stash@{0}".into(), "WIP on rust: prueba".into())];
+        d.remote_only = vec!["origin/feat".into()];
+    }
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t == "STASH · 1") && l.iter().any(|t| t == "RAMAS · 2 · 1 remotas"), "{l:?}");
+    // detalle de una PR
+    c.dev.gh.pr = Some(isla_dinamica::dev::github::PrDetail {
+        repo: "o/isla".into(),
+        num: 7,
+        title: "Arreglo de PR".into(),
+        state: "OPEN".into(),
+        base: "main".into(),
+        head: "feat".into(),
+        url: "https://github.com/o/isla/pull/7".into(),
+        checks: vec![("build".into(), "FAILURE".into())],
+        ..Default::default()
+    });
+    assert_eq!(p.go("pr"), "pr");
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.starts_with("feat  →  main")) && l.iter().any(|t| t == "CHECKS · 1 · 1 fallan"), "{l:?}");
 
     // GitHub vive en Proyectos
     assert_eq!(p.go("github"), "projects");
