@@ -37,6 +37,8 @@ pub enum Cmd {
     Timer(u32),
     /// Pomodoro: «toggle», «skip» o «reset».
     Pomo(&'static str),
+    /// Ajustes del Pomodoro: enfoque, descanso, descanso largo (min), largo cada N y seguir solo.
+    PomoConf(u32, u32, u32, u32, bool),
     /// Texto y hora (segundos epoch); sin hora la saca del texto.
     ReminderAdd(String, Option<f64>),
     ReminderDel(String),

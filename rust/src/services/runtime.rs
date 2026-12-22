@@ -1457,6 +1457,12 @@ impl Runtime {
                 }
                 self.publish_pomo();
             }
+            Cmd::PomoConf(work, short, long, every, auto) => {
+                let conf = Conf { work: work as i64, short: short as i64, long: long as i64, every: every as i64, auto };
+                self.pomo.set_conf(conf);
+                self.publish_pomo();
+                self.core.borrow_mut().changed("pomo");
+            }
             Cmd::ReminderAdd(text, at) => {
                 self.reminders.add(&text, at);
                 self.core.borrow_mut().changed("reminders");
@@ -1754,6 +1760,10 @@ impl Runtime {
             active: self.pomo.active,
             left: self.pomo.left(now).max(0.0),
             cycle: self.pomo.cycle_text(),
+            conf: {
+                let k = &self.pomo.conf;
+                (k.work as u32, k.short as u32, k.long as u32, k.every as u32, k.auto)
+            },
         };
         c.reminders = self
             .reminders
@@ -3673,6 +3683,44 @@ struct RawNotify {
     body: String,
     desktop: String,
     urgent: bool,
+    image: Option<NotifImage>,
+}
+
+/// Imagen que trae un aviso: una ruta o los píxeles (`image-data`, firma `(iiibiiay)`).
+enum NotifImage {
+    Path(String),
+    Pixels { w: i32, h: i32, stride: i32, alpha: bool, bits: i32, data: Vec<u8> },
+}
+
+/// Ruta local de una imagen de aviso («file://…» o absoluta); None si no es un archivo.
+fn notif_image_path(s: &str) -> Option<String> {
+    let p = s.strip_prefix("file://").unwrap_or(s);
+    (p.starts_with('/') && Path::new(p).is_file()).then(|| p.to_string())
+}
+
+/// Deja la imagen en un archivo privado y devuelve su ruta (los píxeles se guardan como PNG).
+fn notif_image_file(img: NotifImage) -> Option<String> {
+    match img {
+        NotifImage::Path(p) => Some(p),
+        NotifImage::Pixels { w, h, stride, alpha, bits, data } => {
+            use std::os::unix::fs::DirBuilderExt;
+            // valida antes de confiar en lo que dice el remitente
+            let ch = if alpha { 4 } else { 3 };
+            if bits != 8 || w <= 0 || h <= 0 || w > 4096 || h > 4096 || stride < w * ch || data.len() < (stride * (h - 1) + w * ch) as usize {
+                return None;
+            }
+            let pb = gtk::gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from_owned(data), gtk::gdk_pixbuf::Colorspace::Rgb, alpha, 8, w, h, stride);
+            let dir = Path::new(&std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("isla-avisos");
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            // se reutilizan 16 nombres: no se acumulan archivos
+            let path = dir.join(format!("{}.png", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 16));
+            pb.savev(&path, "png", &[]).ok()?;
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
+            Some(path.to_string_lossy().into_owned())
+        }
+    }
 }
 
 fn raw_notify(msg: &gio::DBusMessage) -> Option<RawNotify> {
@@ -3690,7 +3738,29 @@ fn raw_notify(msg: &gio::DBusMessage) -> Option<RawNotify> {
         .and_then(|v| v.str().map(String::from))
         .unwrap_or_default();
     let urgent = hints.lookup_value("urgency", None).and_then(|v| v.get::<u8>()).is_some_and(|u| u == 2);
-    Some(RawNotify { app: s(0), icon: s(2), summary: s(3), body: s(4), desktop, urgent })
+    let pixels = ["image-data", "image_data", "icon_data"].iter().find_map(|k| hints.lookup_value(k, None)).and_then(|v| {
+        if v.n_children() < 7 {
+            return None;
+        }
+        let i = |n: usize| v.child_value(n).get::<i32>();
+        Some(NotifImage::Pixels {
+            w: i(0)?,
+            h: i(1)?,
+            stride: i(2)?,
+            alpha: v.child_value(3).get::<bool>()?,
+            bits: i(4)?,
+            data: v.child_value(6).fixed_array::<u8>().ok()?.to_vec(),
+        })
+    });
+    let path = ["image-path", "image_path"]
+        .iter()
+        .find_map(|k| hints.lookup_value(k, None).and_then(|v| v.str().map(String::from)))
+        .into_iter()
+        .chain(std::iter::once(s(2)))
+        .find_map(|p| notif_image_path(&p))
+        .map(NotifImage::Path);
+    // la especificación da prioridad a image-data sobre image-path y el icono
+    Some(RawNotify { app: s(0), icon: s(2), summary: s(3), body: s(4), desktop, urgent, image: pixels.or(path) })
 }
 
 impl Runtime {
@@ -3747,6 +3817,7 @@ impl Runtime {
             raw.icon
         };
         let app = if raw.app.is_empty() { "Sistema".to_string() } else { raw.app };
+        let image = raw.image.and_then(notif_image_file);
         let mut n = crate::core::Notification::new(&app, &icon, &strip_markup(&raw.summary), &strip_markup(&raw.body));
         n.desktop = raw.desktop;
         n.urgent = raw.urgent;
@@ -3764,6 +3835,7 @@ impl Runtime {
             let mut card = Notice::card(&n.icon, &n.app, &n.summary, &n.body);
             card.cat = crate::ui::tab::notif_cat(&n.app, &n.desktop, &n.summary, &n.body, n.ms.as_deref(), n.urgent);
             card.action = n.action.clone();
+            card.image = image;
             core.show_event(9.0, card);
         }
     }

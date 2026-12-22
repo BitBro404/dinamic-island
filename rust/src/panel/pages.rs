@@ -1139,6 +1139,11 @@ struct PomoView {
     time: Label,
     cycle: Label,
     play: gtk::Image,
+    /// Enfoque, descanso, descanso largo y «largo cada»; y seguir solo.
+    spins: [gtk::SpinButton; 4],
+    auto: gtk::Switch,
+    /// Evita que el repintado mande los mismos ajustes de vuelta.
+    filling: Rc<Cell<bool>>,
 }
 
 impl PomoView {
@@ -1160,7 +1165,43 @@ impl PomoView {
         let skip = icon_button("media-skip-forward-symbolic", "Saltar a la siguiente fase", cmd, Cmd::Pomo("skip"));
         ctr.pack_start(&skip, false, false, 0);
         frame.add(&ctr);
-        Self { frame, phase, time, cycle, play }
+        frame.add(&label("AJUSTES", Some("section")));
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(6);
+        grid.set_column_spacing(10);
+        let spec = [("Enfoque (min)", 180.0), ("Descanso (min)", 60.0), ("Descanso largo (min)", 120.0), ("Descanso largo cada (sesiones)", 12.0)];
+        let spins = spec.map(|(_, max)| gtk::SpinButton::with_range(1.0, max, 1.0));
+        for (i, ((text, _), sp)) in spec.iter().zip(&spins).enumerate() {
+            let l = label(text, None);
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            grid.attach(&l, 0, i as i32, 1, 1);
+            grid.attach(sp, 1, i as i32, 1, 1);
+        }
+        let auto = gtk::Switch::new();
+        auto.set_halign(Align::End);
+        let l = label("Pasar solo a la siguiente fase", None);
+        l.set_xalign(0.0);
+        grid.attach(&l, 0, 4, 1, 1);
+        grid.attach(&auto, 1, 4, 1, 1);
+        frame.add(&grid);
+        let filling = Rc::new(Cell::new(false));
+        let push = {
+            let (cmd, spins, auto, filling) = (cmd.clone(), spins.clone(), auto.clone(), filling.clone());
+            Rc::new(move || {
+                if !filling.get() {
+                    let v = |i: usize| spins[i].value_as_int().max(1) as u32;
+                    send(&cmd, Cmd::PomoConf(v(0), v(1), v(2), v(3), auto.is_active()));
+                }
+            })
+        };
+        for sp in &spins {
+            let p = push.clone();
+            sp.connect_value_changed(move |_| p());
+        }
+        let p = push.clone();
+        auto.connect_active_notify(move |_| p());
+        Self { frame, phase, time, cycle, play, spins, auto, filling }
     }
 }
 
@@ -1177,6 +1218,18 @@ impl View for PomoView {
         self.cycle.set_text(&s.cycle);
         let icon = if c.pomo.running { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" };
         self.play.set_from_icon_name(Some(icon), gtk::IconSize::LargeToolbar);
+        let (w, s, l, e, a) = c.pomo.conf;
+        self.filling.set(true);
+        for (sp, v) in self.spins.iter().zip([w, s, l, e]) {
+            // no pisar lo que el usuario está escribiendo
+            if !sp.has_focus() && sp.value_as_int() != v as i32 {
+                sp.set_value(v as f64);
+            }
+        }
+        if self.auto.is_active() != a {
+            self.auto.set_active(a);
+        }
+        self.filling.set(false);
     }
 }
 

@@ -110,6 +110,18 @@ impl Pomodoro {
         }
     }
 
+    /// Cambia los tiempos (acotados); si no hay ciclo en marcha, la fase actual toma la nueva duración.
+    pub fn set_conf(&mut self, mut conf: Conf) {
+        conf.work = conf.work.clamp(1, 180);
+        conf.short = conf.short.clamp(1, 60);
+        conf.long = conf.long.clamp(1, 120);
+        conf.every = conf.every.clamp(1, 12);
+        self.conf = conf;
+        if !self.active {
+            self.reset();
+        }
+    }
+
     pub fn reset(&mut self) {
         self.phase = Phase::Work;
         self.running = false;
@@ -166,5 +178,18 @@ impl Pomodoro {
             self.done % every + if self.phase == Phase::Work { 1 } else { 0 }
         };
         format!("Sesión {n} de {every}")
+    }
+}
+
+#[cfg(test)]
+mod conf_tests {
+    use super::*;
+
+    #[test]
+    fn ajustes_acotados() {
+        let mut p = Pomodoro::new(Conf::default());
+        p.set_conf(Conf { work: 0, short: 99, long: 30, every: 40, auto: false });
+        assert_eq!((p.conf.work, p.conf.short, p.conf.long, p.conf.every), (1, 60, 30, 12));
+        assert_eq!(p.length(Phase::Work), 60.0);
     }
 }

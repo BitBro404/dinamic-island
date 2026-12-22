@@ -189,6 +189,12 @@ Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte
       (tabla `session_message`; nunca se leen las tablas de credenciales).
 - [x] Claude se mide solo por la cuota del plan; Consumo queda para Codex y OpenCode.
 
+### 12. Imágenes en avisos y ajustes del Pomodoro (2026-12-22), validado por el usuario
+
+- [x] La tarjeta del aviso muestra su imagen (`image-data`, `image-path` o icono con ruta); los píxeles se validan
+      y se guardan como PNG 0600 en `$XDG_RUNTIME_DIR/isla-avisos` (16 nombres reutilizados).
+- [x] Pomodoro: enfoque, descanso, descanso largo, «largo cada» y seguir solo, guardados en la configuración.
+
 ## Verificación
 
 Pruebas unitarias por función pura, capturas por fase y `--doctor`. Las 6 pruebas desactualizadas se corrigen en la fase 1.
