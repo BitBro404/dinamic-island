@@ -686,6 +686,35 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         self.system(10.0, Notice::card("utilities-system-monitor-symbolic", "Memoria", &title, &body));
     }
 
+    /// Una unidad systemd pasó a «failed».
+    pub fn unit_failed(&mut self, f: &crate::services::ops::Failed) {
+        self.sink.play(&["dialog-warning.oga", "bell.oga"]);
+        let kind = if f.user { "servicio de usuario" } else { "servicio del sistema" };
+        let name = f.unit.replace("\\x2d", "-");
+        self.system(10.0, Notice::card("dialog-error-symbolic", "Servicios", &format!("Falló {name}"), &format!("{kind} · {}", f.desc)));
+    }
+
+    /// Un disco pasó del 90 %.
+    pub fn disk_full(&mut self, d: &crate::services::ops::Disk, heavy: &[(String, u64)]) {
+        let size = crate::fmt::fmt_size;
+        let mut body = format!("Quedan {}.", size(d.avail));
+        if !heavy.is_empty() {
+            let big: Vec<String> = heavy.iter().take(3).map(|(n, b)| format!("{n} {}", size(*b))).collect();
+            body.push_str(&format!(" Lo que más ocupa: {}.", big.join(", ")));
+        }
+        self.system(12.0, Notice::card("drive-harddisk-symbolic", "Disco", &format!("{} al {:.0} %", d.mount, d.used_pct), &body));
+    }
+
+    /// Un host vigilado se cayó o volvió.
+    pub fn host(&mut self, up: bool, name: &str, err: Option<&str>) {
+        if up {
+            self.system(4.0, Notice::pill("network-server-symbolic", &format!("Volvió · {name}"), Some("green")));
+            return;
+        }
+        self.sink.play(&["dialog-warning.oga", "bell.oga"]);
+        self.system(10.0, Notice::card("network-error-symbolic", "Hosts", &format!("{name} no responde"), err.unwrap_or("")));
+    }
+
     /// Terminó el CI de la rama actual de un proyecto.
     pub fn ci(&mut self, it: &crate::dev::ci::Item) {
         let where_ = format!("{} · {}", it.slug.rsplit('/').next().unwrap_or(&it.slug), it.branch);

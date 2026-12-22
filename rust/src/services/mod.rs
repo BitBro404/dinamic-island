@@ -5,6 +5,7 @@ pub mod exec;
 pub mod fx;
 pub mod intervals;
 pub mod netmon;
+pub mod ops;
 pub mod network;
 pub mod poller;
 pub mod pomodoro;

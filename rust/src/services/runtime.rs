@@ -17,6 +17,7 @@ use crate::dev::servers as srv;
 use crate::dev::github as gh;
 use crate::dev::deploys as dp;
 use crate::dev::ci;
+use crate::services::ops;
 use std::collections::HashMap;
 use crate::pages::format::{download_action, OpenAction};
 use crate::pages::states::PowerAction;
@@ -325,6 +326,7 @@ pub struct Runtime {
     presence_conf: crate::config::Presence,
     sv: Servers,
     git: Git,
+    ops: Ops,
     gh: Gh,
     ci: Ci,
     agents_warned: HashMap<&'static str, f64>,
@@ -409,6 +411,10 @@ impl Runtime {
                 last_fetch: epoch() - 270.0, // el primer fetch, lento, va a la red 30 s después
                 ..Default::default()
             },
+            ops: Ops {
+                hosts: config.watch_hosts.iter().map(|n| (n.clone(), ops::Host { name: n.clone(), ..Default::default() })).collect(),
+                ..Default::default()
+            },
             agents_warned: HashMap::new(),
             wait: agents::Wait::default(),
         }
@@ -475,6 +481,9 @@ impl Runtime {
             (30_000, |rt: &mut Self| rt.refresh_ci(false)),
             (memrelief::EVERY_MS, Self::step_relief),
             (10_000, Self::find_context),
+            (60_000, Self::scan_units),
+            (300_000, Self::scan_disks),
+            (60_000, Self::check_hosts),
         ] {
             let weak = Rc::downgrade(me);
             let mut p = Poller::glib(move || {
@@ -1165,6 +1174,9 @@ impl Runtime {
             "agent_wait" => self.step_wait(),
             "servers" | "ports" | "containers" => self.scan_servers(false),
             "context" => self.find_context(),
+            "units" => self.scan_units(),
+            "disk" => self.scan_disks(),
+            "hosts" => self.check_hosts(),
             "git" => self.scan_git(false),
             "github" => self.refresh_github(),
             "deploys" => self.refresh_deploys(true),
@@ -1439,6 +1451,14 @@ impl Runtime {
             Cmd::DockerRestart(key) => self.docker_verb(&key, "restart"),
             Cmd::PortKill(port) => self.port_kill(port),
             Cmd::DockerLogs(key) => self.docker_logs(&key),
+            Cmd::UnitLogs(unit, user) => self.unit_logs(&unit, user),
+            Cmd::UnitRestart(unit, user) => self.unit_restart(&unit, user),
+            Cmd::HostAdd(text) => self.host_add(&text),
+            Cmd::HostDel(name) => {
+                self.ops.hosts.retain(|(n, _)| *n != name);
+                self.save_dev();
+                self.publish_ops();
+            }
             Cmd::Relaunch(i) => self.relaunch(i),
             Cmd::Forget(i) => {
                 if i < self.sv.recent.len() {
@@ -1902,6 +1922,21 @@ struct Servers {
     restarting: std::collections::HashSet<String>,
 }
 
+/// Sistemas: unidades systemd caídas, discos y hosts vigilados.
+#[derive(Default)]
+struct Ops {
+    failed: Vec<ops::Failed>,
+    /// Ya hubo una lectura: lo caído antes de arrancar la isla no se avisa.
+    units_seen: bool,
+    disks: Vec<ops::Disk>,
+    warned: std::collections::HashSet<String>,
+    heavy: Vec<(String, u64)>,
+    /// (texto guardado, estado)
+    hosts: Vec<(String, ops::Host)>,
+    busy: bool,
+    hint: String,
+}
+
 /// Repos vigilados (`services/gitwatch.py`), sin las cuentas de GitHub.
 #[derive(Default)]
 struct Git {
@@ -2059,6 +2094,195 @@ impl Runtime {
         if !crate::dev::terminal::terminal_argv(&home, &argv, which).is_some_and(|t| launch(&t)) {
             self.sv.hint = "No encontré una terminal para ver los logs".into();
             self.publish_dev();
+        }
+    }
+
+    fn scan_units(&mut self) {
+        if !self.core.borrow().is_feature("units") {
+            self.ops.units_seen = false;
+            self.ops.failed.clear();
+            return self.publish_ops();
+        }
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let read = gio::spawn_blocking(|| {
+                let run = |user: bool| {
+                    let scope = if user { "--user" } else { "--system" };
+                    let o = exec::output("systemctl", &[scope, "--failed", "--no-legend", "--plain"], &[("LANG", "C")]).ok()?;
+                    o.status.success().then(|| ops::parse_failed(&String::from_utf8_lossy(&o.stdout), user))
+                };
+                // si systemctl falla no se toca la lista: un error no es «todo arreglado»
+                let mut all = run(false)?;
+                all.extend(run(true)?);
+                Some(all)
+            })
+            .await
+            .ok()
+            .flatten();
+            let (Some(now), Some(rt)) = (read, weak.upgrade()) else { return };
+            let mut rt = rt.borrow_mut();
+            if rt.ops.units_seen {
+                for f in now.iter().filter(|f| !rt.ops.failed.contains(f)) {
+                    let mut core = rt.core.borrow_mut();
+                    EventRouter::new(&mut *core).unit_failed(f);
+                }
+            }
+            rt.ops.units_seen = true;
+            rt.ops.failed = now;
+            rt.publish_ops();
+        });
+    }
+
+    /// Solo unidades de la lista: el nombre llega de la interfaz.
+    fn listed_unit(&self, unit: &str, user: bool) -> Option<ops::Failed> {
+        self.ops.failed.iter().find(|f| f.unit == unit && f.user == user && ops::valid_unit(&f.unit)).cloned()
+    }
+
+    fn in_terminal(&mut self, argv: &[String]) {
+        let which = |n: &str| glib::find_program_in_path(n).map(|p| p.display().to_string());
+        let home = glib::home_dir().display().to_string();
+        if !crate::dev::terminal::terminal_argv(&home, argv, which).is_some_and(|t| launch(&t)) {
+            self.ops.hint = "No encontré una terminal".into();
+            self.publish_ops();
+        }
+    }
+
+    fn unit_logs(&mut self, unit: &str, user: bool) {
+        if let Some(f) = self.listed_unit(unit, user) {
+            self.in_terminal(&ops::logs_argv(&f));
+        }
+    }
+
+    fn unit_restart(&mut self, unit: &str, user: bool) {
+        let Some(f) = self.listed_unit(unit, user) else { return };
+        if !user {
+            return self.in_terminal(&ops::restart_argv(&f.unit));
+        }
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let _ = gio::spawn_blocking(move || exec::output("systemctl", &["--user", "restart", "--", &f.unit], &[])).await;
+            if let Some(rt) = weak.upgrade() {
+                rt.borrow_mut().scan_units();
+            }
+        });
+    }
+
+    fn scan_disks(&mut self) {
+        if !self.core.borrow().is_feature("disk") {
+            self.ops.disks.clear();
+            self.ops.heavy.clear();
+            return self.publish_ops();
+        }
+        let mut warned = self.ops.warned.clone();
+        let home = glib::home_dir();
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let read = gio::spawn_blocking(move || {
+                let o = exec::output("df", &["-P", "-k"], &[("LANG", "C")]).ok()?;
+                let disks = ops::parse_df(&String::from_utf8_lossy(&o.stdout));
+                let new = ops::disk_alerts(&disks, &mut warned);
+                let mut heavy = Vec::new();
+                if !new.is_empty() {
+                    let dirs: Vec<String> = ops::HEAVY.iter().map(|d| home.join(d)).filter(|p| p.is_dir()).map(|p| p.display().to_string()).collect();
+                    let mut argv = vec!["-sxb", "--"];
+                    argv.extend(dirs.iter().map(String::as_str));
+                    // du sale con error si no puede leer algo, pero lo que midió vale
+                    if let Ok(o) = exec::output("du", &argv, &[]) {
+                        let h = home.display().to_string();
+                        heavy = ops::parse_du(&String::from_utf8_lossy(&o.stdout))
+                            .into_iter()
+                            .map(|(p, b)| (p.replacen(&h, "~", 1), b))
+                            .collect();
+                    }
+                }
+                Some((disks, warned, new, heavy))
+            })
+            .await
+            .ok()
+            .flatten();
+            let (Some((disks, warned, new, heavy)), Some(rt)) = (read, weak.upgrade()) else { return };
+            let mut rt = rt.borrow_mut();
+            if !new.is_empty() {
+                rt.ops.heavy = heavy;
+            } else if !disks.iter().any(|d| d.used_pct >= ops::DISK_WARN) {
+                rt.ops.heavy.clear();
+            }
+            for d in &new {
+                let mut core = rt.core.borrow_mut();
+                EventRouter::new(&mut *core).disk_full(d, &rt.ops.heavy);
+            }
+            rt.ops.disks = disks;
+            rt.ops.warned = warned;
+            rt.publish_ops();
+        });
+    }
+
+    fn check_hosts(&mut self) {
+        if !self.core.borrow().is_feature("hosts") || self.ops.hosts.is_empty() || self.ops.busy {
+            return;
+        }
+        self.ops.busy = true;
+        let names: Vec<String> = self.ops.hosts.iter().map(|(n, _)| n.clone()).collect();
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let res = gio::spawn_blocking(move || {
+                // en paralelo: un host caído tarda 5 s y no debe retrasar a los demás
+                std::thread::scope(|s| {
+                    let jobs: Vec<_> = names
+                        .iter()
+                        .map(|n| s.spawn(move || (n.clone(), ops::parse_target(n).ok_or_else(|| "no válido".to_string()).and_then(|t| ops::check(&t)))))
+                        .collect();
+                    jobs.into_iter().filter_map(|j| j.join().ok()).collect::<Vec<_>>()
+                })
+            })
+            .await
+            .unwrap_or_default();
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            let rt = &mut *rt;
+            rt.ops.busy = false;
+            for (n, r) in res {
+                // pudo quitarse mientras se comprobaba
+                let Some((_, h)) = rt.ops.hosts.iter_mut().find(|(k, _)| *k == n) else { continue };
+                if let Some(kind) = ops::host_step(h, r) {
+                    let err = h.error.clone();
+                    let mut core = rt.core.borrow_mut();
+                    EventRouter::new(&mut *core).host(kind == "up", &n, err.as_deref());
+                }
+            }
+            rt.publish_ops();
+        });
+    }
+
+    fn host_add(&mut self, text: &str) {
+        let t = text.trim();
+        self.ops.hint = if ops::parse_target(t).is_none() {
+            format!("No entiendo «{t}»: usa https://…, host:puerto o un host")
+        } else if self.ops.hosts.iter().any(|(n, _)| n == t) {
+            "Ya lo vigilas".into()
+        } else if self.ops.hosts.len() >= 20 {
+            "Máximo 20 hosts".into()
+        } else {
+            self.ops.hosts.push((t.to_string(), ops::Host { name: t.to_string(), ..Default::default() }));
+            self.save_dev();
+            String::new()
+        };
+        self.publish_ops();
+        self.check_hosts();
+    }
+
+    fn publish_ops(&mut self) {
+        let info = crate::pages::data::OpsInfo {
+            failed: self.ops.failed.clone(),
+            disks: self.ops.disks.clone(),
+            heavy: self.ops.heavy.clone(),
+            hosts: self.ops.hosts.iter().map(|(_, h)| h.clone()).collect(),
+            hint: self.ops.hint.clone(),
+        };
+        let mut core = self.core.borrow_mut();
+        if core.services.ops != info {
+            core.services.ops = info;
+            core.changed("ops");
         }
     }
 
@@ -2331,6 +2555,7 @@ impl Runtime {
         c.servers_recent = self.sv.recent.iter().map(srv::recent_json).collect();
         c.git_folders = self.git.folders.clone();
         c.git_ignored = self.git.ignored.clone();
+        c.watch_hosts = self.ops.hosts.iter().map(|(n, _)| n.clone()).collect();
         c.presence = self.presence_conf.clone();
         if let Err(e) = c.save(&file) {
             eprintln!("No se pudo guardar la configuración de la isla: {e}");

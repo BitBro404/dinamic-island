@@ -86,7 +86,7 @@ fn fx_sample() -> FxInfo {
 }
 
 #[test]
-fn registro_de_16_paginas_y_26_features() {
+fn registro_de_16_paginas_y_29_features() {
     utc();
     let keys: Vec<&str> = PAGES.iter().map(|p| p.key).collect();
     assert_eq!(
@@ -146,6 +146,9 @@ fn registro_de_16_paginas_y_26_features() {
             "agent_wait",
             "ports",
             "containers",
+            "units",
+            "disk",
+            "hosts",
             "context",
             "devclip",
             "ci",
@@ -153,7 +156,7 @@ fn registro_de_16_paginas_y_26_features() {
             "bub_more",
         ]
     );
-    assert_eq!(FEATURES.len(), 27);
+    assert_eq!(FEATURES.len(), 30);
     assert_eq!(FEATURES[1].title, "Hora en formato 24 h");
     assert_eq!(
         FEATURES[1].desc,
