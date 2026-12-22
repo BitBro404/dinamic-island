@@ -261,6 +261,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
         fx: s.tools.fx.clone(),
         timer_left: core.timer_remaining(std::time::Instant::now()),
         clipboard: s.clipboard.clone(),
+        clip_dev: s.clip_dev.clone(),
         agents: s.agents.clone(),
         agents_running: s.agents_running.clone(),
         dev: s.dev.clone(),

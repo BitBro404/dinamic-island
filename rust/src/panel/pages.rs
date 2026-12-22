@@ -27,9 +27,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 24] = [
+const READY: [&str; 26] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1083,7 +1083,7 @@ impl View for PomoView {
 struct ClipView {
     frame: Frame,
     cmd: OnCmd,
-    list: List<Vec<String>>,
+    list: List<(Vec<String>, Vec<crate::services::devclip::Out>)>,
 }
 
 impl ClipView {
@@ -1100,7 +1100,21 @@ impl View for ClipView {
     frame!();
 
     fn render(&self, c: &LiveCtx) {
-        self.list.fill(c.clipboard.clone(), |items, add| {
+        self.list.fill((c.clipboard.clone(), c.clip_dev.clone()), |(items, dev), add| {
+            if !dev.is_empty() {
+                add(label("DEV · LO ÚLTIMO COPIADO", Some("section")).upcast_ref());
+            }
+            for o in dev {
+                let one: String = o.value.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+                let (cmd, text) = (self.cmd.clone(), o.value.clone());
+                let click = Box::new(move || send(&cmd, Cmd::Copy(text.clone()))) as Box<dyn Fn()>;
+                let r = row("applications-development-symbolic", &o.title, &one, Some("blue"), Some(click), None);
+                r.set_tooltip_text(Some("Pulsa para copiar el resultado"));
+                add(r.upcast_ref());
+            }
+            if !dev.is_empty() && !items.is_empty() {
+                add(label("HISTORIAL", Some("section")).upcast_ref());
+            }
             for t in items {
                 let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
                 let lines = t.lines().count().max(1);

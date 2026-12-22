@@ -10,6 +10,7 @@ window { background: transparent; }
 separator.b-sep { background: rgba(255,255,255,0.18); min-height: 1px; min-width: 24px; }
 .dim { color: #8e8e93; font-size: 12px; }
 .bub-count { font-weight: 700; font-size: 12px; }
+.bub-pct { font-weight: 700; font-size: 9px; }
 .small { font-size: 11px; }
 .title { font-weight: 700; font-size: 15px; }
 .subtitle { font-weight: 600; font-size: 13px; }

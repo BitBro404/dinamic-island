@@ -16,7 +16,7 @@ use crate::services::audiowatch::Meter;
 use crate::services::runtime::{run_bg, volume_backend, Runtime};
 use crate::session::{self, LockEffect, LockGuard};
 use crate::ui::anim::Spring;
-use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, tab_bubbles, Activity};
+use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, Activity};
 use crate::ui::dock::{
     dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
 };
@@ -607,10 +607,11 @@ impl IslandWindow {
             "tab" => {
                 let (l, t) = (style::TAB_LEN, style::TAB_THICK);
                 let size = if i.vertical.get() { (t, l) } else { (l, t) };
-                let agentes = if core.is_feature("agents") { tab_bubbles(&acts) } else { Vec::new() };
-                i.view.bubbles.set_activities(&agentes, None);
+                // las mismas burbujas que en reposo, cada una con su icono
+                let slots = bubble_slots(&acts, &BTreeSet::new(), style::BUB_MAX, core.is_feature("bub_more"));
+                i.view.bubbles.set_activities(&slots, core.services.art.as_ref());
                 i.view.set_tab_size(size.0, size.1);
-                i.state.borrow_mut().bubbles = agentes;
+                i.state.borrow_mut().bubbles = slots;
                 self.show_view("tab", size);
             }
             _ => self.show_idle(core, wall, hm, &acts),

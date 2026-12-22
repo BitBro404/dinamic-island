@@ -93,6 +93,8 @@ pub struct ServiceSnapshot {
     pub sys: SysInfo,
     pub privacy: PrivacySnapshot,
     pub clipboard: Vec<String>,
+    /// Portapapeles dev: lo que se puede hacer con lo último copiado.
+    pub clip_dev: Vec<crate::services::devclip::Out>,
     pub downloads: DownloadsInfo,
     /// Redes cercanas y conexión en marcha; lo demás del Wi-Fi está en `quick`.
     pub wifi: WifiInfo,

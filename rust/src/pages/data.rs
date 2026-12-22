@@ -258,6 +258,8 @@ pub struct DevInfo {
     /// Repo → «pull» | «push» en curso.
     pub syncing: Vec<(String, &'static str)>,
     pub gh: GhInfo,
+    /// Proyecto en el que estás trabajando.
+    pub context: Option<crate::dev::context::Context>,
     /// Puertos a la escucha que no salen como servidor.
     pub ports: Vec<crate::dev::servers::Port>,
     /// CI en vivo de la rama actual de cada repo.
@@ -325,6 +327,7 @@ pub struct LiveCtx {
     pub pomo: PomoInfo,
     /// Historial del portapapeles, el más reciente primero.
     pub clipboard: Vec<String>,
+    pub clip_dev: Vec<crate::services::devclip::Out>,
     pub agents: crate::services::agents::AgentsData,
     pub agents_running: Vec<&'static str>,
     pub dev: DevInfo,

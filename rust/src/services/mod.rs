@@ -22,5 +22,6 @@ pub mod shots;
 pub mod audiowatch;
 pub mod media;
 pub mod quick;
+pub mod devclip;
 pub mod downloads;
 pub mod drives;
