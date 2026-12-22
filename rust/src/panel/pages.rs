@@ -843,19 +843,25 @@ impl MoreView {
         body.pack_start(&line, false, false, 0);
 
         body.pack_start(&label("HERRAMIENTAS", Some("section")), false, false, 0);
-        let line = gtk::Box::new(Orientation::Horizontal, 5);
+        // rejilla que salta de línea: en una sola fila las 9 no caben y empujan fuera los interruptores
+        let grid = gtk::FlowBox::new();
+        grid.set_selection_mode(gtk::SelectionMode::None);
+        grid.set_min_children_per_line(5);
+        grid.set_max_children_per_line(5);
+        grid.set_homogeneous(true);
+        grid.set_column_spacing(5);
+        grid.set_row_spacing(5);
         let tools = TOOLS
             .iter()
             .map(|t| {
                 let b = act_button(t.icon, t.text, t.tip, cmd, Cmd::Go(t.page));
-                b.set_size_request(76, -1);
                 b.show_all();
                 b.set_no_show_all(true);
-                line.pack_start(&b, false, false, 0);
+                grid.add(&b);
                 (t, b)
             })
             .collect();
-        body.pack_start(&line, false, false, 0);
+        body.pack_start(&grid, false, false, 0);
 
         let head = label("FUNCIONES", Some("section"));
         head.set_margin_top(6);
@@ -939,7 +945,12 @@ impl View for MoreView {
             self.frame.root.queue_draw();
         }
         for (t, b) in &self.tools {
-            b.set_visible(tool_visible(t, on));
+            let v = tool_visible(t, on);
+            b.set_visible(v);
+            // la celda de la rejilla también, o queda un hueco
+            if let Some(cell) = b.parent() {
+                cell.set_visible(v);
+            }
         }
         for (key, t) in &self.switches {
             t.set(on(key));
@@ -1174,10 +1185,11 @@ impl RemindersView {
         });
         let fb = gtk::FlowBox::new();
         fb.set_selection_mode(gtk::SelectionMode::None);
-        fb.set_min_children_per_line(6);
+        fb.set_min_children_per_line(3); // salta de línea antes que salirse del panel
         fb.set_max_children_per_line(6);
         fb.set_homogeneous(true);
         fb.set_column_spacing(6);
+        fb.set_row_spacing(6);
         for (text, mins) in quick {
             let b = button("chip", Some(text), None);
             let a = add.clone();

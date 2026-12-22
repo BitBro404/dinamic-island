@@ -212,7 +212,10 @@ impl BubbleBar {
                 continue;
             }
             let a = &acts[i];
-            if let Some(n) = a.count {
+            if let Some(t) = &a.badge {
+                self.counts[i].set_text(t);
+                st.set_visible_child_name("count");
+            } else if let Some(n) = a.count {
                 self.counts[i].set_text(&format!("+{n}"));
                 st.set_visible_child_name("count");
             } else if a.art {
@@ -671,6 +674,13 @@ impl PillView {
 
     pub fn show(&self, name: &str) {
         self.stack.set_visible_child_name(name);
+    }
+
+    /// Tamaño de la raya de la pestaña, para que las burbujas queden a su lado y no encima.
+    pub fn set_tab_size(&self, w: i32, h: i32) {
+        if let Some(tab) = self.stack.child_by_name("tab") {
+            tab.set_size_request(w, h);
+        }
     }
 
     /// Altura natural de una vista para un ancho dado (`_natural` del original).

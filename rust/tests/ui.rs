@@ -214,6 +214,10 @@ fn tamano_de_la_isla_segun_vista() {
     assert_eq!(frame_size("compact", (130, 44), false, 3), (274, 44));
     assert_eq!(frame_size("compact", (60, 120), true, 2), (60, 216));
     assert_eq!(frame_size("card", (420, 80), false, 3), (420, 80));
+    // pestaña con la burbuja de un agente: crece a lo ancho y hasta el alto de la burbuja
+    assert_eq!(frame_size("tab", (150, 8), false, 1), (198, 34));
+    assert_eq!(frame_size("tab", (8, 150), true, 1), (34, 198));
+    assert_eq!(frame_size("tab", (150, 8), false, 0), (150, 8));
     assert_eq!([fit(100, 200, 400), fit(300, 200, 400), fit(900, 200, 400)], [200, 304, 400]);
 }
 
@@ -242,4 +246,12 @@ fn segundos_en_espanol() {
     assert_eq!(fmt_secs(-5.0), "0:00");
     assert_eq!(fmt_secs(65.2), "1:05");
     assert_eq!(fmt_secs(3661.0), "1:01:01");
+}
+
+#[test]
+fn pestana_solo_con_agentes_que_tienen_cuota() {
+    use isla_dinamica::ui::bubbles::{tab_bubbles, Activity};
+    let a = |key: &str, p: Option<f64>| Activity { key: key.into(), progress: p, ..Default::default() };
+    let t = tab_bubbles(&[a("media", Some(0.5)), a("agent-claude", Some(0.134)), a("agent-codex", None)]);
+    assert_eq!(t.iter().map(|x| (x.key.as_str(), x.badge.as_deref())).collect::<Vec<_>>(), [("agent-claude", Some("13%"))]);
 }

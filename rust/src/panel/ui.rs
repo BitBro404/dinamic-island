@@ -181,6 +181,7 @@ impl HomeView {
                 ("timer-symbolic", "Pomodoro", "Pomodoro", Cmd::Go("pomo")),
                 ("alarm-symbolic", "Alarma", "Temporizador", Cmd::Go("timer")),
                 ("system-shutdown-symbolic", "Energía", "Bloquear, suspender o apagar", Cmd::Go("power")),
+                ("preferences-system-symbolic", "Ajustes", "Configuración del sistema", Cmd::Settings("")),
                 ("view-more-symbolic", "Más", "Apariencia, herramientas y funciones", Cmd::Go("more")),
             ],
         ];
@@ -464,6 +465,8 @@ impl Panel {
         root.set_transition_duration(150);
         let on_cmd: OnCmd = Rc::new(RefCell::new(Box::new(|_| {})));
         let home = HomeView::new(&on_cmd);
+        // el stack muestra la primera página visible: Inicio tiene que estarlo ya, o asoma Wi-Fi
+        home.root.show_all();
         root.add_named(&home.root, "home");
         let mut views = pages::all(&on_cmd);
         views.extend(pages::tools(&on_cmd));

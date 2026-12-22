@@ -16,7 +16,7 @@ use crate::services::audiowatch::Meter;
 use crate::services::runtime::{run_bg, volume_backend, Runtime};
 use crate::session::{self, LockEffect, LockGuard};
 use crate::ui::anim::Spring;
-use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, Activity};
+use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, tab_bubbles, Activity};
 use crate::ui::dock::{
     dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
 };
@@ -50,6 +50,11 @@ pub fn is_drag(dx: f64, dy: f64) -> bool {
 /// Justo después de soltar un arrastre (0,3 s) no se abre página.
 pub fn is_tap(dx: f64, dy: f64, ahora: f64, fin_arrastre: f64) -> bool {
     !is_drag(dx, dy) && ahora - fin_arrastre >= 0.3
+}
+
+/// Escape con la isla abierta: cierra, salvo si se está escribiendo algo (entonces primero se borra).
+pub fn escape_closes(open: bool, typed: Option<&str>) -> bool {
+    open && typed.is_none_or(str::is_empty)
 }
 
 /// Retraso para cerrar al salir: página cambiada hace poco, confirmación pendiente o escribiendo.
@@ -432,12 +437,17 @@ impl IslandWindow {
             Proceed
         }, Proceed));
         win.connect_key_press_event(con!(|i, _, e| {
-            let abierta = i.state.borrow().hover;
-            if abierta && !i.typing() && e.keyval() == gdk::keys::constants::Escape {
-                i.set_hover(false);
-                return Stop;
+            if e.keyval() != gdk::keys::constants::Escape || !i.state.borrow().hover {
+                return Proceed;
             }
-            Proceed
+            let entry = i.win.focused_widget().and_then(|w| w.downcast::<gtk::Entry>().ok()).filter(|w| w.has_focus());
+            let typed = entry.as_ref().map(|w| w.text().to_string());
+            if escape_closes(true, typed.as_deref()) {
+                i.set_hover(false);
+            } else if let Some(w) = entry {
+                w.set_text("");
+            }
+            Stop
         }, Proceed));
         inner.view.root.connect_scroll_event(con!(|i, _, e| {
             let dir = match e.direction() {
@@ -596,7 +606,12 @@ impl IslandWindow {
             "media" => self.show_media(core),
             "tab" => {
                 let (l, t) = (style::TAB_LEN, style::TAB_THICK);
-                self.show_view("tab", if i.vertical.get() { (t, l) } else { (l, t) });
+                let size = if i.vertical.get() { (t, l) } else { (l, t) };
+                let agentes = if core.is_feature("agents") { tab_bubbles(&acts) } else { Vec::new() };
+                i.view.bubbles.set_activities(&agentes, None);
+                i.view.set_tab_size(size.0, size.1);
+                i.state.borrow_mut().bubbles = agentes;
+                self.show_view("tab", size);
             }
             _ => self.show_idle(core, wall, hm, &acts),
         }
@@ -847,7 +862,7 @@ impl Inner {
     fn bubble_at(&self) -> Option<usize> {
         let (x, y, _) = self.pointer()?;
         let s = self.state.borrow();
-        if s.view_name != "compact" {
+        if !matches!(s.view_name.as_str(), "compact" | "tab") {
             return None;
         }
         let (size, gap) = (style::BUB as f64, style::BUB_GAP as f64);
