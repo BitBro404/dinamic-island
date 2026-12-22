@@ -6,6 +6,7 @@
 
 pub mod ci;
 pub mod context;
+pub mod repo;
 pub mod deploys;
 pub mod devnews;
 pub mod fmt;

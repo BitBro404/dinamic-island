@@ -191,7 +191,7 @@ pub static FEATURES: &[Feature] = &[
     Feature {
         key: "deploys",
         title: "Despliegues en vivo",
-        desc: "Despliegues de tus repos (Railway) en la pestaña GitHub: progreso en la píldora y aviso al terminar",
+        desc: "Despliegues de tus repos (Railway) en Proyectos: progreso en la píldora y aviso al terminar",
     },
     Feature {
         key: "ms",
@@ -325,16 +325,9 @@ pub static TOOLS: &[Tool] = &[
         feature: Some("presence"),
     },
     Tool {
-        icon: "emblem-shared-symbolic",
-        text: "GitHub",
-        tip: "PR, CI y despliegues",
-        page: "github",
-        feature: Some("github"),
-    },
-    Tool {
         icon: "folder-symbolic",
         text: "Proyectos",
-        tip: "Estado git de tus repos",
+        tip: "Repos, PR, CI y despliegues",
         page: "projects",
         feature: Some("git"),
     },

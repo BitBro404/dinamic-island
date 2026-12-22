@@ -215,8 +215,8 @@ fn tamano_de_la_isla_segun_vista() {
     assert_eq!(frame_size("compact", (60, 120), true, 2), (60, 216));
     assert_eq!(frame_size("card", (420, 80), false, 3), (420, 80));
     // pestaña con la burbuja de un agente: crece a lo ancho y hasta el alto de la burbuja
-    assert_eq!(frame_size("tab", (150, 8), false, 1), (198, 34));
-    assert_eq!(frame_size("tab", (8, 150), true, 1), (34, 198));
+    // la pestaña con burbujas la mide `tabbub::size`
+    assert_eq!(frame_size("tab", (150, 8), false, 1), (150, 8));
     assert_eq!(frame_size("tab", (150, 8), false, 0), (150, 8));
     assert_eq!([fit(100, 200, 400), fit(300, 200, 400), fit(900, 200, 400)], [200, 304, 400]);
 }

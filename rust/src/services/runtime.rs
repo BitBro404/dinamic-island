@@ -1419,7 +1419,7 @@ impl Runtime {
             },
             Cmd::ShowFile(path) => self.show_in_folder(&path),
             // los atiende la ventana o `Islands`, que guardan la página y las preferencias
-            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::Feature(..) => {}
+            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::TabBubbles(_) | Cmd::Feature(..) => {}
             Cmd::Pomo(op) => {
                 let now = Instant::now();
                 match op {
@@ -1476,9 +1476,21 @@ impl Runtime {
             Cmd::GitRefresh => {
                 self.git.last_fetch = 0.0;
                 self.scan_git(true);
+                // Proyectos muestra también GitHub
+                self.refresh_github();
+                self.refresh_deploys(true);
             }
             Cmd::GitAddFolder(path) => self.git_add(&path),
             Cmd::GitSync(path, op) => self.git_sync(path, op),
+            c @ (Cmd::RepoOpen(_)
+            | Cmd::GitStage(..)
+            | Cmd::GitUnstage(..)
+            | Cmd::GitDiscard(..)
+            | Cmd::GitCommit(..)
+            | Cmd::GitSwitch(..)
+            | Cmd::GitNewBranch(..)
+            | Cmd::GitFetch(_)
+            | Cmd::GitPr(..)) => self.repo_cmd(c),
             Cmd::GhRefresh => {
                 self.refresh_github();
                 self.refresh_deploys(true);
@@ -1956,6 +1968,11 @@ struct Git {
     syncing: std::collections::BTreeMap<String, &'static str>,
     /// Repo con actividad más reciente (cambio de contexto).
     active: Option<String>,
+    /// Motor de proyectos: repo abierto y su detalle.
+    open_repo: Option<String>,
+    detail: Option<crate::dev::repo::RepoDetail>,
+    /// Carpetas comunes que existen (se buscan repos en ellas, sin `git fetch`).
+    auto_roots: Vec<String>,
 }
 
 const AHEAD_GRACE: f64 = 15.0 * 60.0;
@@ -1996,7 +2013,76 @@ fn repo_status(repo: &str) -> gw::RepoStatus {
             s.last_msg = msg.into();
         }
     }
+    s.kind = crate::dev::repo::kind(Path::new(repo)).map(String::from);
     s
+}
+
+/// Todo lo que muestra el motor de proyectos de un repo.
+fn repo_detail(p: &str) -> crate::dev::repo::RepoDetail {
+    use crate::dev::repo;
+    let st = repo_status(p);
+    let files = git_out(p, &["status", "--porcelain=v1", "-z"], false).map(|o| repo::parse_porcelain_z(&o)).unwrap_or_default();
+    let fmt = "--format=%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)";
+    let branches = git_out(p, &["for-each-ref", fmt, "refs/heads"], false).map(|o| repo::parse_branch_rows(&o)).unwrap_or_default();
+    let unpushed: Vec<String> = if st.upstream.is_some() {
+        git_out(p, &["rev-list", "-n", "200", "@{u}..HEAD"], false).unwrap_or_default().lines().map(String::from).collect()
+    } else {
+        Vec::new()
+    };
+    let log = git_out(p, &["log", "-n", "30", "--format=%H%x1f%s%x1f%an%x1f%ct"], false)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\x1f').collect();
+            (f.len() >= 4).then(|| repo::LogRow {
+                sha: f[0].chars().take(7).collect(),
+                subject: f[1].into(),
+                author: f[2].into(),
+                ts: f[3].parse().ok(),
+                unpushed: st.upstream.is_none() || unpushed.iter().any(|u| u == f[0]),
+            })
+        })
+        .collect();
+    let base = git_out(p, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], false)
+        .map(|b| b.trim().trim_start_matches("origin/").to_string())
+        .filter(|b| !b.is_empty())
+        .or_else(|| ["main", "master"].iter().find(|b| branches.iter().any(|r| r.name == **b)).map(|b| b.to_string()))
+        .unwrap_or_else(|| "main".into());
+    repo::RepoDetail {
+        path: p.into(),
+        name: st.name.clone(),
+        kind: st.kind.clone(),
+        slug: st.slug.clone(),
+        branch: st.branch.clone().unwrap_or_default(),
+        upstream: st.upstream.clone(),
+        ahead: st.ahead,
+        behind: st.behind,
+        base,
+        files,
+        branches,
+        log,
+    }
+}
+
+/// Orden de git que cambia el repo (con las credenciales de gh para push/pull): (salió bien, última línea).
+fn git_run(repo: &str, args: &[String]) -> (bool, String) {
+    let env = gw::auth_env(None, true);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut argv = vec!["-C", repo];
+    argv.extend(args.iter().map(String::as_str));
+    match exec::output("git", &argv, &env) {
+        Ok(o) => {
+            let text = if o.stderr.is_empty() { o.stdout } else { o.stderr };
+            let text = String::from_utf8_lossy(&text);
+            let line = if text.contains("Author identity unknown") || text.contains("Please tell me who you are") {
+                "git no sabe tu nombre: configúralo con git config --global user.name y user.email".to_string()
+            } else {
+                text.trim().lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string()
+            };
+            (o.status.success(), line)
+        }
+        Err(e) => (false, e.to_string()),
+    }
 }
 
 fn changes(s: &gw::RepoStatus) -> u32 {
@@ -2478,6 +2564,17 @@ impl Runtime {
         self.git.busy = true;
         let fetch = epoch() - self.git.last_fetch > FETCH_EVERY;
         let (folders, ignored) = (self.git.folders.clone(), self.git.ignored.clone());
+        // identificador de proyectos: también las carpetas comunes que existan
+        let mine: Vec<std::path::PathBuf> = folders.iter().map(|f| gw::expand(f)).collect();
+        let auto: Vec<String> = crate::dev::repo::AUTO_ROOTS
+            .iter()
+            .filter(|r| {
+                let p = gw::expand(r);
+                p.is_dir() && !mine.iter().any(|m| p.starts_with(m))
+            })
+            .map(|r| r.to_string())
+            .collect();
+        self.git.auto_roots = auto.clone();
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
             let repos = gio::spawn_blocking(move || {
@@ -2489,8 +2586,17 @@ impl Runtime {
                         }
                     }
                 }
+                // a red solo van los de tus carpetas: los encontrados solos no se tocan
+                let fetchable = repos.len();
+                for f in &auto {
+                    for r in gw::find_repos(f, 3) {
+                        if !ignored.contains(&r) && !repos.contains(&r) {
+                            repos.push(r);
+                        }
+                    }
+                }
                 if fetch {
-                    for r in &repos {
+                    for r in &repos[..fetchable] {
                         let url = git_out(r, &["remote", "get-url", "origin"], false).unwrap_or_default();
                         if gw::network_remote(&url) {
                             git_out(r, &["fetch", "--quiet", "--no-tags", "--prune", "origin"], true);
@@ -2509,6 +2615,7 @@ impl Runtime {
     fn apply_git(&mut self, mut repos: Vec<gw::RepoStatus>, fetched: bool) {
         let now = epoch();
         self.git.busy = false;
+        self.load_detail();
         if fetched {
             self.git.last_fetch = now;
         }
@@ -2630,6 +2737,8 @@ impl Runtime {
             gh: self.gh_info(),
             ports: self.sv.ports.clone(),
             dockerd: self.sv.dockerd,
+            detail: self.git.detail.clone(),
+            auto_roots: self.git.auto_roots.clone(),
             context: self.git.active.as_deref().and_then(|p| crate::dev::context::context(&self.git.repos, p, &self.gh.mine)),
             ci: {
                 let mut v: Vec<ci::Item> = self.ci.items.values().flatten().cloned().collect();
@@ -3267,7 +3376,23 @@ impl Runtime {
 
     /// `git pull --ff-only` o `git push` con la configuración del usuario (lo pidió él).
     fn git_sync(&mut self, path: String, op: &'static str) {
-        if !matches!(op, "pull" | "push") || self.git.syncing.contains_key(&path) || !self.git.repos.iter().any(|r| r.path == path) {
+        if !matches!(op, "pull" | "push") {
+            return;
+        }
+        let up = self.git.repos.iter().find(|r| r.path == path).and_then(|r| r.upstream.clone());
+        let args: &[&str] = match (op, up) {
+            ("pull", _) => &["pull", "--ff-only"],
+            // rama nueva: se publica en origin y queda siguiéndola
+            (_, None) => &["push", "-u", "origin", "HEAD"],
+            _ => &["push"],
+        };
+        let done = format!("{}: {}", if op == "pull" { "Bajado" } else { "Subido" }, gw::short(&path));
+        self.git_op(path, op, args.iter().map(|s| s.to_string()).collect(), done);
+    }
+
+    /// Lanza una orden de git en `path` (uno a la vez por repo), avisa y vuelve a leer el repo.
+    fn git_op(&mut self, path: String, op: &'static str, args: Vec<String>, done: String) {
+        if self.git.syncing.contains_key(&path) || !self.git.repos.iter().any(|r| r.path == path) {
             return;
         }
         self.git.syncing.insert(path.clone(), op);
@@ -3275,34 +3400,116 @@ impl Runtime {
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
             let p = path.clone();
-            let (ok, msg) = gio::spawn_blocking(move || {
-                let env = gw::auth_env(None, true);
-                let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                let args: &[&str] = if op == "pull" { &["-C", &p, "pull", "--ff-only"] } else { &["-C", &p, "push"] };
-                match exec::output("git", args, &env) {
-                    Ok(o) => {
-                        let text = if o.stderr.is_empty() { o.stdout } else { o.stderr };
-                        let text = String::from_utf8_lossy(&text);
-                        (o.status.success(), text.trim().lines().last().unwrap_or("").to_string())
-                    }
-                    Err(e) => (false, e.to_string()),
-                }
-            })
-            .await
-            .unwrap_or((false, "falló".into()));
+            let (ok, msg) = gio::spawn_blocking(move || git_run(&p, &args)).await.unwrap_or((false, "falló".into()));
             let Some(rt) = weak.upgrade() else { return };
             let mut rt = rt.borrow_mut();
             rt.git.syncing.remove(&path);
-            let name = gw::short(&path);
-            if ok {
-                let done = if op == "pull" { "Bajado" } else { "Subido" };
-                rt.git.msg = Some((format!("{done}: {name}"), "green"));
-            } else {
-                rt.git.msg = Some((format!("{name}: {msg}"), "red"));
-            }
+            rt.git.msg = Some(if ok { (done, "green") } else { (format!("{}: {msg}", gw::short(&path)), "red") });
             rt.publish_dev();
             rt.scan_git(false);
+            rt.load_detail();
         });
+    }
+
+    /// Vuelve a leer el repo abierto en el motor de proyectos.
+    fn load_detail(&mut self) {
+        let Some(path) = self.git.open_repo.clone() else { return };
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let p = path.clone();
+            let Ok(d) = gio::spawn_blocking(move || repo_detail(&p)).await else { return };
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            if rt.git.open_repo.as_deref() == Some(&path) {
+                rt.git.detail = Some(d);
+                rt.publish_dev();
+            }
+        });
+    }
+
+    /// Órdenes del motor de proyectos; todo se comprueba contra lo que la isla leyó del repo.
+    fn repo_cmd(&mut self, cmd: Cmd) {
+        use crate::dev::repo;
+        let d = self.git.detail.clone().unwrap_or_default();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let known = |p: &str| d.path == p;
+        let name = |p: &str| gw::short(p);
+        match cmd {
+            Cmd::RepoOpen(p) => {
+                if !self.git.repos.iter().any(|r| r.path == p) {
+                    return;
+                }
+                if self.git.open_repo.as_deref() != Some(&p) {
+                    self.git.detail = None;
+                }
+                self.git.open_repo = Some(p);
+                self.git.msg = None;
+                self.publish_dev();
+                self.load_detail();
+            }
+            Cmd::GitStage(p, files) if known(&p) => {
+                let files: Vec<String> = files.into_iter().filter(|f| d.files.iter().any(|x| &x.path == f)).collect();
+                let mut args = if files.is_empty() { s(&["add", "-A"]) } else { s(&["add", "--"]) };
+                args.extend(files);
+                self.git_op(p.clone(), "stage", args, format!("Añadido al stage: {}", name(&p)));
+            }
+            Cmd::GitUnstage(p, files) if known(&p) => {
+                let files: Vec<String> = files.into_iter().filter(|f| d.files.iter().any(|x| &x.path == f)).collect();
+                let mut args = s(&["restore", "--staged", "--"]);
+                if files.is_empty() {
+                    args.push(".".into());
+                }
+                args.extend(files);
+                self.git_op(p.clone(), "stage", args, format!("Quitado del stage: {}", name(&p)));
+            }
+            Cmd::GitDiscard(p, f) if known(&p) => {
+                if d.files.iter().any(|x| x.path == f && x.discardable()) {
+                    self.git_op(p, "discard", s(&["restore", "--", &f]), format!("Descartados los cambios de {f}"));
+                }
+            }
+            Cmd::GitCommit(p, msg) if known(&p) => {
+                if !repo::valid_message(&msg) {
+                    self.git.msg = Some(("Escribe un mensaje para el commit".into(), "orange"));
+                } else if !d.files.iter().any(|f| f.staged()) {
+                    self.git.msg = Some(("No hay nada en el stage: añade archivos primero".into(), "orange"));
+                } else {
+                    let done = format!("Commit en {}: «{}»", d.branch, msg.trim());
+                    return self.git_op(p, "commit", s(&["commit", "-m", msg.trim()]), done);
+                }
+                self.publish_dev();
+            }
+            Cmd::GitSwitch(p, b) if known(&p) => {
+                if gw::valid_branch(&b) && d.branches.iter().any(|r| r.name == b) {
+                    self.git_op(p, "switch", s(&["switch", &b]), format!("Ahora en la rama {b}"));
+                }
+            }
+            Cmd::GitNewBranch(p, b) if known(&p) => {
+                let b = b.trim().to_string();
+                if !gw::valid_branch(&b) {
+                    self.git.msg = Some((format!("«{b}» no vale como nombre de rama"), "orange"));
+                    self.publish_dev();
+                } else if d.branches.iter().any(|r| r.name == b) {
+                    self.git.msg = Some((format!("Ya existe la rama {b}"), "orange"));
+                    self.publish_dev();
+                } else {
+                    self.git_op(p, "switch", s(&["switch", "-c", &b]), format!("Rama nueva: {b}"));
+                }
+            }
+            Cmd::GitFetch(p) if known(&p) => {
+                self.git_op(p.clone(), "pull", s(&["fetch", "--prune"]), format!("Al día con el remoto: {}", name(&p)));
+            }
+            Cmd::GitPr(p, to) if known(&p) && (to == d.base || d.branches.iter().any(|b| b.name == to)) => match (repo::pr_blocker(&d, &to), &d.slug) {
+                (None, Some(slug)) => {
+                    let url = gw::compare_url(slug, &to, &d.branch);
+                    self.core.borrow_mut().open_uri(&url);
+                }
+                (why, _) => {
+                    self.git.msg = Some((why.unwrap_or_default(), "orange"));
+                    self.publish_dev();
+                }
+            },
+            _ => {}
+        }
     }
 }
 

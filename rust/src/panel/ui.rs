@@ -213,10 +213,8 @@ impl HomeView {
         line.set_homogeneous(true);
         let mut dev_buttons = Vec::new();
         for (key, icon, text, tip, page) in [
-            ("github", "emblem-shared-symbolic", "GitHub", "PR, CI, despliegues y bandeja", "github"),
-            ("ms", "mail-unread-symbolic", "Teams", "Mensajes de Teams y correo de Outlook", "ms"),
             ("servers", "network-server-symbolic", "Servidores", "Servidores locales y Docker", "servers"),
-            ("git", "folder-symbolic", "Proyectos", "Repos que vigilas: rama y cambios", "projects"),
+            ("git", "folder-symbolic", "Proyectos", "Tus repos con su rama, cambios, PR, CI y despliegues", "projects"),
             ("agents", "utilities-terminal-symbolic", "Agentes", "Agentes en marcha, tokens y cuota", "agents"),
         ] {
             let b = act_button(icon, text, tip, cmd, Cmd::Go(page));
@@ -349,7 +347,23 @@ impl HomeView {
         self.weather.set_visible(c.weather.data.is_some());
         let on = |key: &str| c.features.iter().any(|(k, on)| *k == key && *on);
         for (key, b) in &self.dev_buttons {
-            b.set_visible(on(key));
+            b.set_visible(on(key) || (*key == "git" && on("github")));
+        }
+        // a la vista: commits por subir y por bajar de todos tus repos
+        if let Some((_, b)) = self.dev_buttons.iter().find(|(k, _)| *k == "git") {
+            let (up, down) = crate::dev::repo::pending(&c.dev.repos);
+            let mut text = "Proyectos".to_string();
+            if up > 0 {
+                text.push_str(&format!(" ↑{up}"));
+            }
+            if down > 0 {
+                text.push_str(&format!(" ↓{down}"));
+            }
+            let lb = b.child().and_then(|w| w.downcast::<gtk::Box>().ok()).and_then(|bx| bx.children().get(1).cloned()).and_then(|w| w.downcast::<Label>().ok());
+            if let Some(lb) = lb {
+                lb.set_text(&text);
+            }
+            b.set_tooltip_text(Some(&format!("Tus repos: {up} commits por subir y {down} por bajar")));
         }
         let ctx = c.dev.context.as_ref().filter(|_| on("context"));
         if let Some(x) = ctx {
@@ -358,7 +372,7 @@ impl HomeView {
             self.context.0.set_tooltip_text(Some(&x.path));
         }
         self.context.0.set_visible(ctx.is_some());
-        self.dev.set_visible(ctx.is_some() || self.dev_buttons.iter().any(|(k, _)| on(k)));
+        self.dev.set_visible(ctx.is_some() || on("github") || self.dev_buttons.iter().any(|(k, _)| on(k)));
         if let Some(w) = &c.weather.data {
             self.weather_text.set_text(&s.weather);
             self.weather_icon.set_kind(&w.kind);
@@ -496,7 +510,6 @@ impl Panel {
         views.extend(pages::tools(&on_cmd));
         views.extend(pages::dev(&on_cmd));
         views.extend(pages::dev2(&on_cmd));
-        views.extend(pages::dev3(&on_cmd));
         views.extend(pages::dev4(&on_cmd));
         views.extend(pages::presence(&on_cmd));
         views.extend(pages::notifs(&on_cmd));
@@ -520,6 +533,8 @@ impl Panel {
 
     /// Muestra `page` si tiene vista; si no, Inicio. Devuelve la página mostrada.
     pub fn go(&self, page: &str) -> String {
+        // GitHub vive dentro de Proyectos
+        let page = if page == "github" { "projects" } else { page };
         let destino = if self.root.child_by_name(page).is_some() {
             page
         } else {

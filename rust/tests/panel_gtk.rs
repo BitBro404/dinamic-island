@@ -165,7 +165,7 @@ fn paginas_de_herramientas() {
     c.dev.gh.accounts = vec!["a".into(), "b".into()];
     c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()), head: String::new() }];
     c.dev.gh.mine = c.dev.gh.review.clone();
-    for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "github", "ms", "presence", "notifs", "record"] {
+    for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "ms", "presence", "notifs", "record"] {
         assert_eq!(p.go(page), page);
         p.render(&ctx());
         p.render(&c);
@@ -187,6 +187,39 @@ fn paginas_de_herramientas() {
     assert!(l.iter().any(|t| t.contains("le tocaría el :5174")), "{l:?}");
     assert!(l.iter().any(|t| t.starts_with("SISTEMA · 1")), "{l:?}");
 
+    // motor de proyectos: cambios con stage, ramas, historial y PR
+    use isla_dinamica::dev::repo::{BranchRow, FileChange, LogRow, RepoDetail};
+    c.dev.detail = Some(RepoDetail {
+        path: "/p/isla".into(),
+        name: "isla".into(),
+        kind: Some("Rust".into()),
+        slug: Some("o/isla".into()),
+        branch: "rust".into(),
+        upstream: Some("origin/rust".into()),
+        ahead: 2,
+        base: "main".into(),
+        files: vec![FileChange { path: "src/a.rs".into(), x: ' ', y: 'M' }, FileChange { path: "b.rs".into(), x: 'M', y: ' ' }],
+        branches: vec![BranchRow { name: "rust".into(), current: true, ..Default::default() }, BranchRow { name: "main".into(), ..Default::default() }],
+        log: vec![LogRow { sha: "abc1234".into(), subject: "hola".into(), unpushed: true, ..Default::default() }],
+        ..Default::default()
+    });
+    assert_eq!(p.go("repo"), "repo");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
+    for t in ["Añadir al stage", "Quitar del stage", "Push", "Crear PR", "Descartar cambios (pide confirmación)"] {
+        assert!(tips.iter().any(|x| x == t), "falta {t}: {tips:?}");
+    }
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.contains("↑2 por subir")), "{l:?}");
+    assert!(l.iter().any(|t| t.starts_with("CAMBIOS · 2 · 1 en stage")), "{l:?}");
+    assert!(l.iter().any(|t| t == "PULL REQUEST · rust → main"), "{l:?}");
+    assert!(l.iter().any(|t| t.contains("Sube tus 2 commits primero")), "{l:?}");
+
+    // GitHub vive en Proyectos
+    assert_eq!(p.go("github"), "projects");
     // con datos, Copias tiene la fila y su botón de quitar
     p.go("clip");
     p.render(&c);
