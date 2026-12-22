@@ -113,6 +113,8 @@ impl Placement {
                 win.set_namespace("isla-dinamica");
                 win.set_monitor(monitor);
                 win.set_layer(gtk_layer_shell::Layer::Overlay);
+                // -1: pegada al borde aunque haya una barra del escritorio ahí
+                win.set_exclusive_zone(-1);
                 win.set_keyboard_mode(gtk_layer_shell::KeyboardMode::OnDemand);
                 Self {
                     backend,
@@ -1361,7 +1363,8 @@ impl Islands {
                 drop(core);
                 self.runtime.borrow_mut().command(Cmd::OpenDrive(id));
             }
-            Action::SnoozeReminder { .. } | Action::None => {}
+            a @ Action::SnoozeReminder { .. } => a.apply(&mut *core),
+            Action::None => {}
             _ => {
                 drop(core);
                 win.inner.open("home");

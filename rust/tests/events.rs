@@ -10,7 +10,7 @@ struct FakeSink {
     played: Vec<String>,
     opened: Vec<String>,
     dev: Vec<(String, String)>,
-    snoozed: Vec<(f64, u32)>,
+    snoozed: Vec<(String, u32)>,
     drives: Vec<String>,
     pomo_started: bool,
     feature_reminders: bool,
@@ -41,8 +41,8 @@ impl EventSink for FakeSink {
     fn dev_mark(&mut self, kind: &str, id: &str) {
         self.dev.push((kind.into(), id.into()));
     }
-    fn snooze(&mut self, at: f64, mins: u32) {
-        self.snoozed.push((at, mins));
+    fn snooze(&mut self, text: &str, mins: u32) {
+        self.snoozed.push((text.into(), mins));
     }
     fn charge_limit_end(&self) -> Option<u32> {
         self.charge_limit
@@ -323,7 +323,7 @@ fn recordatorio_pospone_y_descarga_segura() {
     assert_eq!(s.played, vec!["alarm-clock-elapsed.oga", "complete.oga"]);
     let accion = s.shown.last().unwrap().action.clone();
     accion.apply(&mut s);
-    assert_eq!(s.snoozed, vec![(0.0, 10)]);
+    assert_eq!(s.snoozed, vec![("Llamar".to_string(), 10)]);
     assert_eq!(
         s.shown.last().unwrap().text.as_deref(),
         Some("Pospuesto 10 min")

@@ -176,6 +176,12 @@ detener) y avisos de arranque/caída. Falta y se hace aquí:
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 
+### 10. Recordatorios y borde superior (2026-12-22), validado por el usuario
+
+- [x] Posponer recordatorios: el aviso vencido es la tarjeta con «Clic para posponer 10 min» y el clic lo vuelve a crear.
+- [x] Burbuja de música: ya existía en Rust (la nota pendiente de 4.4 estaba desactualizada).
+- [x] Isla pegada al borde superior en ambos monitores aunque haya barra de KDE (`set_exclusive_zone(-1)`).
+
 ## Verificación
 
 Pruebas unitarias por función pura, capturas por fase y `--doctor`. Las 6 pruebas desactualizadas se corrigen en la fase 1.

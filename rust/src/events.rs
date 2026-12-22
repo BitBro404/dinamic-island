@@ -71,8 +71,9 @@ pub enum Action {
     OpenUri(String),
     OpenWeb(String),
     OpenGithub(Option<String>),
+    /// El recordatorio ya salió de la lista al vencer: se vuelve a crear con su texto.
     SnoozeReminder {
-        at: f64,
+        text: String,
         minutes: u32,
     },
     OpenDrive(String),
@@ -91,11 +92,11 @@ impl Action {
             Self::OpenUri(url) => sink.open_uri(url),
             Self::OpenWeb(url) => sink.open_web(url),
             Self::OpenGithub(url) => sink.open_github(url.as_deref()),
-            Self::SnoozeReminder { at, minutes } => {
-                sink.snooze(*at, *minutes);
+            Self::SnoozeReminder { text, minutes } => {
+                sink.snooze(text, *minutes);
                 sink.show(
                     2.0,
-                    Notice::pill("alarm-symbolic", "Pospuesto 10 min", Some("blue")),
+                    Notice::pill("alarm-symbolic", &format!("Pospuesto {minutes} min"), Some("blue")),
                 );
             }
             Self::OpenDrive(vol) => sink.open_drive(vol),
@@ -114,7 +115,7 @@ pub trait EventSink {
     fn play(&mut self, files: &[&str]);
     fn feature(&self, name: &str) -> bool;
     fn dev_mark(&mut self, kind: &str, id: &str);
-    fn snooze(&mut self, at: f64, mins: u32);
+    fn snooze(&mut self, text: &str, mins: u32);
     fn charge_limit_end(&self) -> Option<u32>;
     fn charge_target(&self) -> u32;
     fn weather_soon(&self) -> Option<Soon>;
@@ -375,7 +376,7 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         };
         let mut n = Notice::card("alarm-symbolic", &app, &r.text, "Clic para posponer 10 min");
         n.action = Action::SnoozeReminder {
-            at: r.at,
+            text: r.text.clone(),
             minutes: 10,
         };
         self.show(20.0, n);
