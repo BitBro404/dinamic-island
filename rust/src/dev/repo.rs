@@ -158,6 +158,31 @@ pub struct RepoDetail {
     pub files: Vec<FileChange>,
     pub branches: Vec<BranchRow>,
     pub log: Vec<LogRow>,
+    /// Stashes («stash@{0}», mensaje), del más reciente al más viejo.
+    pub stashes: Vec<(String, String)>,
+    /// Ramas que solo están en el remoto («origin/feat»), sin copia local.
+    pub remote_only: Vec<String>,
+    /// Hay un merge a medias (con conflictos).
+    pub merging: bool,
+}
+
+/// `git stash list --format=%gd%x1f%s` → (referencia, mensaje).
+pub fn parse_stashes(out: &str) -> Vec<(String, String)> {
+    out.lines().filter_map(|l| l.split_once('\x1f')).filter(|(r, _)| r.starts_with("stash@{")).map(|(r, m)| (r.into(), m.into())).collect()
+}
+
+/// Ramas remotas sin rama local con el mismo nombre (se salta «origin/HEAD» y «origin»).
+pub fn remote_only(remotes: &str, local: &[BranchRow]) -> Vec<String> {
+    remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| r.contains('/') && !r.ends_with("/HEAD"))
+        .filter(|r| {
+            let short = r.split_once('/').map_or(*r, |(_, b)| b);
+            !local.iter().any(|b| b.name == short)
+        })
+        .map(String::from)
+        .collect()
 }
 
 /// Qué impide abrir una PR desde la rama actual, o None si se puede.
@@ -201,6 +226,14 @@ mod tests {
         assert_eq!(v[4].label(), "renombrado · en stage");
         assert!(v[5].conflict() && !v[5].staged());
         assert!(v[6].discardable());
+    }
+
+    #[test]
+    fn stash_y_remotas() {
+        let s = parse_stashes("stash@{0}\x1fWIP on rust: abc hola\nbasura\nstash@{1}\x1fOn main: prueba\n");
+        assert_eq!(s, vec![("stash@{0}".into(), "WIP on rust: abc hola".into()), ("stash@{1}".into(), "On main: prueba".into())]);
+        let local = vec![BranchRow { name: "main".into(), ..Default::default() }];
+        assert_eq!(remote_only("origin/HEAD\norigin/main\norigin/feat\norigin\n", &local), vec!["origin/feat".to_string()]);
     }
 
     #[test]

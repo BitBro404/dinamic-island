@@ -42,6 +42,8 @@ pub enum Cmd {
     /// Texto y hora (segundos epoch); sin hora la saca del texto.
     ReminderAdd(String, Option<f64>),
     ReminderDel(String),
+    /// Pospone un recordatorio que ya sonó (minutos; 0 = darlo por hecho).
+    ReminderSnooze(String, u32),
     Copy(String),
     ClipDel(String),
     ClipClear,
@@ -74,6 +76,12 @@ pub enum Cmd {
     GitFetch(String),
     /// Ruta y rama destino; el origen es la rama actual.
     GitPr(String, String),
+    /// Stash: «push» (guardar cambios), «pop» o «drop» de una referencia («stash@{0}»).
+    GitStash(String, &'static str, String),
+    /// Fusiona esa rama local en la actual; «--abort» cancela un merge a medias.
+    GitMerge(String, String),
+    /// Crea la rama local que sigue a una remota («origin/feat») y se cambia a ella.
+    GitTrack(String, String),
     /// Reanudar (true) o suspender (false) el demonio de Docker.
     Dockerd(bool),
     /// Logs / reinicio de una unidad systemd caída (nombre, de usuario).
@@ -114,6 +122,10 @@ pub enum Cmd {
     GhSwitch(String),
     /// repo, número, acción (approve | merge | close)
     PrAction(String, u64, &'static str),
+    /// Abre el detalle de una PR (repo, número).
+    PrOpen(String, u64),
+    /// Pide cambios en una PR con un texto.
+    PrChanges(String, u64, String),
 }
 
 impl Cmd {
@@ -284,6 +296,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
         },
         pomo: s.tools.pomo.clone(),
         reminders: s.tools.reminders.clone(),
+        reminders_fired: s.tools.reminders_fired.clone(),
         fx: s.tools.fx.clone(),
         timer_left: core.timer_remaining(std::time::Instant::now()),
         clipboard: s.clipboard.clone(),

@@ -25,6 +25,79 @@ pub struct Pr {
     pub head: String,
 }
 
+/// Detalle de una PR (`gh pr view --json PR_FIELDS`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrDetail {
+    pub repo: String,
+    pub num: u64,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    /// OPEN | MERGED | CLOSED
+    pub state: String,
+    pub draft: bool,
+    /// APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
+    pub review: String,
+    pub base: String,
+    pub head: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub files: u64,
+    pub url: String,
+    /// (nombre, SUCCESS | FAILURE | PENDING…)
+    pub checks: Vec<(String, String)>,
+    /// (autor, APPROVED | CHANGES_REQUESTED | COMMENTED…), la última de cada uno
+    pub reviews: Vec<(String, String)>,
+}
+
+pub const PR_FIELDS: &str =
+    "title,body,author,state,isDraft,reviewDecision,baseRefName,headRefName,additions,deletions,changedFiles,url,statusCheckRollup,reviews";
+
+pub fn parse_pr_view(repo: &str, num: u64, v: &Value) -> Option<PrDetail> {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let title = s("title");
+    if title.is_empty() {
+        return None;
+    }
+    let checks = v["statusCheckRollup"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            // CheckRun trae name+conclusion/status; StatusContext trae context+state
+            let name = c["name"].as_str().or(c["context"].as_str()).unwrap_or("?").to_string();
+            let st = c["conclusion"].as_str().filter(|x| !x.is_empty()).or(c["state"].as_str()).or(c["status"].as_str()).unwrap_or("PENDING");
+            (name, st.to_uppercase())
+        })
+        .collect();
+    let mut reviews: Vec<(String, String)> = Vec::new();
+    for r in v["reviews"].as_array().into_iter().flatten() {
+        let who = r["author"]["login"].as_str().unwrap_or("?").to_string();
+        let st = r["state"].as_str().unwrap_or("").to_string();
+        reviews.retain(|(w, _)| *w != who);
+        reviews.push((who, st));
+    }
+    Some(PrDetail {
+        repo: repo.into(),
+        num,
+        title,
+        body: s("body"),
+        author: v["author"]["login"].as_str().unwrap_or("").into(),
+        state: s("state"),
+        draft: v["isDraft"].as_bool().unwrap_or(false),
+        review: s("reviewDecision"),
+        base: s("baseRefName"),
+        head: s("headRefName"),
+        additions: n("additions"),
+        deletions: n("deletions"),
+        files: n("changedFiles"),
+        url: s("url"),
+        checks,
+        reviews,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxItem {
     pub key: String,
@@ -439,5 +512,26 @@ mod tests {
         // los resultados de `search` son una unión: los campos van dentro de `... on PullRequest`
         let q = pr_query("ana", &[], "2026-11-15").unwrap();
         assert_eq!(q.matches("nodes { ... on PullRequest {").count(), 3);
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn detalle_de_pr() {
+        let v: Value = serde_json::json!({
+            "title": "Arreglo", "body": "texto", "author": {"login": "ana"}, "state": "OPEN", "isDraft": false,
+            "reviewDecision": "CHANGES_REQUESTED", "baseRefName": "main", "headRefName": "feat",
+            "additions": 10, "deletions": 2, "changedFiles": 3, "url": "https://github.com/o/r/pull/7",
+            "statusCheckRollup": [{"name": "build", "conclusion": "SUCCESS", "status": "COMPLETED"}, {"context": "ci/x", "state": "PENDING"}],
+            "reviews": [{"author": {"login": "bob"}, "state": "COMMENTED"}, {"author": {"login": "bob"}, "state": "APPROVED"}]
+        });
+        let d = parse_pr_view("o/r", 7, &v).unwrap();
+        assert_eq!((d.author.as_str(), d.head.as_str(), d.files), ("ana", "feat", 3));
+        assert_eq!(d.checks, vec![("build".into(), "SUCCESS".into()), ("ci/x".into(), "PENDING".into())]);
+        assert_eq!(d.reviews, vec![("bob".into(), "APPROVED".into())]);
+        assert!(parse_pr_view("o/r", 7, &serde_json::json!({})).is_none());
     }
 }

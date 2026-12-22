@@ -110,6 +110,11 @@ pub fn ancestors(proc: &Path, pid: u32) -> Vec<u32> {
     out
 }
 
+/// Pestaña de Konsole (ventana, sesión) cuyo shell está en la cadena de padres del agente.
+pub fn konsole_pick(chain: &[u32], sessions: &[(String, i32, u32)]) -> Option<(String, i32)> {
+    sessions.iter().find(|(_, _, pid)| chain.contains(pid)).map(|(w, s, _)| (w.clone(), *s))
+}
+
 /// Script de KWin que activa la primera ventana cuyo PID esté en `pids` (en ese orden).
 pub fn kwin_focus_script(pids: &[u32]) -> String {
     let list: Vec<String> = pids.iter().map(u32::to_string).collect();
@@ -991,5 +996,8 @@ mod focus_tests {
         assert_eq!((u.tokens, u.week, u.month, u.model.as_deref()), (160, 1160, 1165, Some("glm")));
         assert_eq!(u.cost, 0.5);
         assert!(s.contains("const pids = [50, 40];") && s.contains("workspace.activeWindow = w"));
+        let ses = vec![("/Windows/1".to_string(), 1, 11), ("/Windows/1".to_string(), 2, 40)];
+        assert_eq!(konsole_pick(&[50, 40, 30], &ses), Some(("/Windows/1".into(), 2)));
+        assert_eq!(konsole_pick(&[99], &ses), None);
     }
 }

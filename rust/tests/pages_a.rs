@@ -777,3 +777,14 @@ fn tareas_en_curso_y_burbuja_mas() {
         1
     );
 }
+
+#[test]
+fn barra_de_temperatura() {
+    use isla_dinamica::panel::pages::bar_span;
+    assert_eq!(bar_span(20.0, 30.0, 20.0, 30.0), (0.0, 1.0));
+    let (a, b) = bar_span(24.0, 26.0, 20.0, 30.0);
+    assert!((a - 0.4).abs() < 1e-9 && (b - 0.6).abs() < 1e-9);
+    // un día sin variación aún se ve
+    let (a, b) = bar_span(25.0, 25.0, 25.0, 25.0);
+    assert!(b > a);
+}
