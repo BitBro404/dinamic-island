@@ -675,9 +675,16 @@ impl Runtime {
         self.publish_tools();
         self.publish_audio();
         self.poll_media();
-        for (r, late) in self.reminders.tick(epoch()) {
-            let _ = late;
-            self.aviso(20.0, "appointment-new-symbolic", &r.text, Some("blue"));
+        let due = self.reminders.tick(epoch());
+        let snoozed = {
+            let mut core = self.core.borrow_mut();
+            for (r, late) in &due {
+                EventRouter::new(&mut *core).reminder(&crate::events::Reminder::new(r.at, r.text.clone()), *late);
+            }
+            std::mem::take(&mut core.snoozed)
+        };
+        for (text, mins) in snoozed {
+            self.reminders.add(&text, Some(epoch() + f64::from(mins) * 60.0));
         }
         let proximo = self.reminders.items.first().map(|r| (r.at, r.text.clone()));
         let mut core = self.core.borrow_mut();

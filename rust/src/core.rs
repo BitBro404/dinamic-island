@@ -165,6 +165,8 @@ pub struct CoreState {
     /// Avisa a la interfaz de que hay algo nuevo, sin esperar al tic de un segundo.
     wake: Option<Rc<dyn Fn()>>,
     pub services: ServiceSnapshot,
+    /// Recordatorios pospuestos desde su aviso, para que el runtime los vuelva a crear.
+    pub snoozed: Vec<(String, u32)>,
     /// Niveles de audio en vivo, compartidos con los hilos que los miden.
     pub meter: Arc<Meter>,
 }
@@ -194,6 +196,7 @@ impl CoreState {
             rm_minute: None,
             features: HashMap::new(),
             dev: Vec::new(),
+            snoozed: Vec::new(),
             charge_limit_end: None,
             weather: None,
             fx: (None, 0.0),
@@ -553,8 +556,9 @@ impl EventSink for CoreState {
         }
     }
 
-    fn snooze(&mut self, _at: f64, _mins: u32) {
-        // T6 conecta `Reminders::snooze`.
+    fn snooze(&mut self, text: &str, mins: u32) {
+        // los recordatorios viven en el runtime: la ventana recoge esto en su siguiente vuelta
+        self.snoozed.push((text.into(), mins));
     }
 
     fn charge_limit_end(&self) -> Option<u32> {
