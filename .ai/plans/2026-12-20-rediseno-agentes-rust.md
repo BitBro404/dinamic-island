@@ -61,13 +61,34 @@ Riesgo: tirón breve al volver a una app movida a swap. Debe medirse antes de ac
 
 ## Fase 4 · Rust (punto 4)
 
-- [ ] 4.1 Instalar `rustc`, `cargo`, `libgtk-3-dev`, `libgtk-layer-shell-dev` (**requiere aprobación y sudo**).
-- [ ] 4.2 Traer `src/`, `Cargo.*` y pruebas a una rama `rust`; compilar y ver qué pasa hoy. Puerta: si la base
+- [x] 4.1 Instalar `rustc`, `cargo`, `libgtk-3-dev`, `libgtk-layer-shell-dev` (**requiere aprobación y sudo**).
+- [x] 4.2 Traer `src/`, `Cargo.*` y pruebas a una rama `rust`; compilar y ver qué pasa hoy. Puerta: si la base
       no sirve, se decide de nuevo antes de seguir.
-- [ ] 4.3 Quitar la dependencia `opencv`; el binario llama al `camera_worker.py` existente por JSON.
-- [ ] 4.4 Ventana, formas, burbujas y ratón. Puerta: validación del usuario en pantalla.
-- [ ] 4.5 Panel y páginas por bloques: Inicio y medios; red y sistema; desarrollo y agentes; presencia.
-- [ ] 4.6 Convivencia: la isla Python sigue instalada hasta que la Rust cubra todo. Cambio final con respaldo.
+- [~] 4.3 Quitar la dependencia `opencv`; el binario llama al `camera_worker.py` existente por JSON.
+  **Resultado de la puerta 4.2 (2026-12-20, rama `rust`, carpeta `rust/`):** compila sin OpenCV y pasan 208 pruebas,
+  pero la base está incompleta: el panel solo tiene la página Inicio (reloj, fecha y batería) y en reposo se ve una
+  píldora vacía. Sin conectar al programa: notificaciones, música, GitHub, git, servidores, despliegues, presencia,
+  capturas. Tampoco tiene nada de las fases 1, 2, 3 y 5. Medido: Python 95 MB RSS / 54 MB PSS / 1,4 % CPU;
+  Rust 33 / 9 / 0 %, casi sin funciones. 4.3: `opencv` quitado; falta llamar a `camera_worker.py`.
+  El usuario decidió completar Rust (2026-12-20), por bloques y con su visto bueno en cada uno.
+- [x] 4.4 Ventana, formas, burbujas y ratón. Puerta: validación del usuario en pantalla.
+  **Hecho (2026-12-20):** muesca, cuatro estilos, reposo con clima real, burbujas, avisos, alarma y pestaña.
+  211 pruebas pasan. El usuario la probó en pantalla y la dio por buena. Pendiente para otros bloques:
+  burbuja de música (MPRIS), forma de ventana en X11 sin compositor y posponer recordatorios.
+- [~] 4.5 Panel y páginas por bloques: Inicio y medios; red y sistema; desarrollo y agentes; presencia.
+  **Inicio y medios (2026-12-20):** hecho y validado por el usuario en pantalla.
+  218 pruebas pasan. Con un vídeo sonando: Rust entre 2,5 y 6 % de CPU, Python 7 %. Pendiente en Inicio: accesos,
+  sección de desarrollo, «Más opciones» y casilla Presencia; cada uno entra con su página.
+  - Bloque 3 (red y sistema), código escrito y sin probar en pantalla: Wi-Fi, Bluetooth, Red, Sistema, USB, Energía, Descargas y Más (`src/panel/pages.rs`), con accesos desde Inicio. Falta: capturar cada página, medir CPU y RAM, y el visto bueno del usuario.
+  - Bloque «herramientas» escrito (portapapeles con `wl-paste --watch`, temporizador, Pomodoro, recordatorios, clima, dólar), pruebas en verde, validado por el usuario el 2026-12-20. Falta: ajustes del Pomodoro y barra de temperatura por día. «Tareas» va con el bloque de agentes. «Más» solo enseña las funciones ya portadas (`READY` en `pages.rs`).
+  - Bloque «desarrollo y agentes», parte 1 (agentes) escrita: detección por procesos, tokens de Claude y Codex (hoy, 7 y 30 días), cuota en vivo y guardada, aviso al 80 %, «agente esperando» (burbuja y tarjeta), páginas Agentes y Tareas, fila DEV en Inicio. Validada por el usuario el 2026-12-20. Falta: traer al frente la ventana del agente (necesita cliente Wayland), OpenCode (SQLite). Partes siguientes: servidores y proyectos git; GitHub (PR, CI, despliegues, cuentas); Teams/correo y comando largo.
+  - Parte 2 (servidores y proyectos) escrita: servidores por `ss` y Docker con avisos de arranque/caída, detener/reiniciar con doble clic, recordados para relanzar (log 0600); proyectos git con estado, fetch cada 5 min, avisos de commits por bajar o sin subir, carpetas vigiladas y repos desconectados. Validada por el usuario el 2026-12-20. El runtime guarda `servers_recent`, `git_folders` y `git_ignored`; la ventana los toma del disco al guardar.
+  - Parte 3 (GitHub) escrita: PR propias/pedidas/ajenas/fusionadas, bandeja, avisos de CI/revisión/fusión/PR nueva, despliegues (30 s/90 s), cambio de cuenta `gh auth switch`, aprobar/fusionar/cerrar con «¿Seguro?», pull/push en Proyectos. Atajos: sin detalle de PR, sin pedir cambios con texto, sin ramas/stash/merge local, sin proyectos por cuenta. Validada por el usuario el 2026-12-20.
+  - Parte 4 escrita: comando largo (gancho en ~/.bashrc solo al activar «Comando largo», carpeta 0700 en $XDG_RUNTIME_DIR, aviso con programa+subcomando y duración); Teams y correo clasificados en `core.notify` con su página. Teams queda vacío hasta el bloque de notificaciones (Rust aún no captura avisos del escritorio). Validada por el usuario el 2026-12-20.
+  - Bloque presencia escrito: hilo propio con `PresenceService` (services/presence_rt.rs), cámara y reconocimiento en el `camera_worker` de Python (stdin/stdout, sin disco), swayidle solo con la función encendida, bloqueo y pantalla por `platform/`, página con pausa, minutos, «¿Eras tú?» con miniatura y registro/borrado de rostro. Falta OpenCV en el Python del sistema (python3-opencv + opencv-data, ya instalados). Añadidos horario editable y botón de reconocimiento (`presence.identity`). Validado por el usuario el 2026-12-21.
+  - Bloque notificaciones escrito: monitor D-Bus `BecomeMonitor` sobre `Notify` (conexión propia, filtro en hilo GDBus → canal → bucle principal), tarjeta salvo «No molestar» (urgentes siempre), categoría `notif_cat` para la isla escondida, abrir la app solo si su desktop-entry coincide, página Notificaciones (abrir, quitar, borrar, marcar leídas) y botón «Avisos» con contador en Inicio. Atajo: sin imágenes del aviso (solo icono). Validado por el usuario el 2026-12-21.
+  - Bloque captura escrito (services/shots.rs + window.rs): grim+slurp solo en wlroots, Spectacle en KDE (la sesión ahora es KDE Plasma/kwin_wayland; grim no funciona ahí). Recorte/Pantalla esconden la isla, guardan en Imágenes/Capturas y copian al portapapeles; Grabar usa wf-recorder (wlroots, con página Grabación y Detener) o `spectacle -R r` (KDE, Spectacle controla parar y guardar). La unidad isla-rust se lanza ahora con XDG_CURRENT_DESKTOP=KDE y DISPLAY=:0. Validado por el usuario el 2026-12-21.
+- [x] 4.6 Cambio final hecho el 2026-12-21: autostart → ~/.local/bin/isla-dinamica-rust. Respaldo y cómo volver en ~/.local/share/isla-dinamica-respaldo-20261221-2131/VOLVER-A-PYTHON.txt. El paquete Python sigue instalado (camera_worker del reconocimiento facial).
 
 Aceptación: mismas páginas y avisos, ≤ 70 MB de RAM y validación visual por bloque.
 

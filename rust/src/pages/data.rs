@@ -1,0 +1,331 @@
+//! Instantáneas de datos que `live()` consume. Todo es `std` puro: sin GTK, D-Bus ni red.
+//!
+//! El cableo (T11) rellena estas estructuras desde `CoreState` y los servicios; las páginas
+//! solo leen, de modo que las pruebas pueden inyectar datos sin escritorio.
+
+pub use crate::ui::bubbles::Activity;
+
+use crate::services::pomodoro::Phase;
+
+#[derive(Debug, Clone, Default)]
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub position: f64,
+    pub length: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Battery {
+    pub present: bool,
+    pub percent: f64,
+    pub charging: bool,
+    /// Tope de «cuidar batería», si está activo.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Volume {
+    pub value: f64,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WifiNet {
+    pub ssid: String,
+    pub signal: i32,
+    pub inuse: bool,
+    pub secure: bool,
+    pub known: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WifiInfo {
+    pub enabled: bool,
+    pub active: String,
+    pub wired: bool,
+    pub busy: String,
+    pub error: String,
+    pub scanning: bool,
+    pub nets: Vec<WifiNet>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BtDevice {
+    pub name: String,
+    pub icon: String,
+    pub connected: bool,
+    pub battery: Option<i32>,
+    pub busy: bool,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BtInfo {
+    pub available: bool,
+    pub powered: bool,
+    pub devices: Vec<BtDevice>,
+}
+
+/// Medio extraíble conectado.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drive {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub mounted: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Radios {
+    pub airplane: bool,
+    pub dnd: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Modes {
+    pub dark: bool,
+    pub night: bool,
+    pub profile: String,
+    pub awake: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NetInfo {
+    pub down: f64,
+    pub up: f64,
+    pub iface: String,
+    pub ip: String,
+    pub vpns: Vec<String>,
+    pub online: Option<bool>,
+    pub wifi_active: String,
+    pub down_series: Vec<f64>,
+    pub up_series: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SysInfo {
+    pub cpu_series: Vec<f64>,
+    pub ncpu: usize,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub ram_series: Vec<f64>,
+    pub temp_series: Vec<f64>,
+    /// `(nombre, % CPU, RSS en bytes)`, ya ordenado por consumo.
+    pub top: Vec<(String, f64, u64)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PrivacyInfo {
+    pub cam: Vec<String>,
+    pub mic: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DownloadRow {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub speed: f64,
+    pub started: f64,
+    pub stalled: bool,
+    pub mtime: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DownloadsInfo {
+    pub dir: String,
+    pub active: Vec<DownloadRow>,
+    pub stalled: Vec<DownloadRow>,
+    pub recent: Vec<DownloadRow>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeatherHour {
+    pub hour: String,
+    pub temp: f64,
+    pub pop: i32,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeatherDay {
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub pop: i32,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeatherData {
+    pub temp: f64,
+    pub desc: String,
+    pub kind: String,
+    pub max: f64,
+    pub min: f64,
+    pub feels: f64,
+    pub humidity: i32,
+    pub wind: f64,
+    pub wind_dir: Option<f64>,
+    pub gusts: Option<f64>,
+    pub clouds: Option<i32>,
+    pub rain: Option<i32>,
+    pub rain_mm: Option<f64>,
+    pub uv_max: Option<f64>,
+    pub sunrise: String,
+    pub sunset: String,
+    pub hours: Vec<WeatherHour>,
+    pub days: Vec<WeatherDay>,
+    pub updated: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeatherInfo {
+    pub place: Option<String>,
+    pub city: String,
+    pub data: Option<WeatherData>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FxInfo {
+    pub trm: Option<f64>,
+    pub prev: Option<f64>,
+    pub day: String,
+    pub history: Vec<(String, f64)>,
+    pub source: String,
+    pub updated: f64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReminderRow {
+    pub id: String,
+    pub text: String,
+    pub at: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NotifRow {
+    pub app: String,
+    pub icon: String,
+    pub summary: String,
+    pub body: String,
+    pub time: f64,
+    /// teams | outlook
+    pub ms: Option<String>,
+}
+
+/// Lo que la página Pomodoro necesita del servicio (que usa `Instant` interno).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PomoInfo {
+    pub phase: Phase,
+    pub running: bool,
+    pub active: bool,
+    pub left: f64,
+    pub cycle: String,
+}
+
+impl Default for PomoInfo {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Work,
+            running: false,
+            active: false,
+            left: 25.0 * 60.0,
+            cycle: "Sesión 1 de 4".into(),
+        }
+    }
+}
+
+/// Servidores locales y repos vigilados, tal como los enseñan sus páginas.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DevInfo {
+    pub servers: Vec<crate::dev::servers::ServerItem>,
+    pub docker: Vec<crate::dev::servers::DockerGroup>,
+    /// Recordados que no corren, con su índice en la lista de recordados.
+    pub stopped: Vec<(usize, crate::dev::servers::Recent)>,
+    pub hint: String,
+    pub repos: Vec<crate::dev::gitwatch::RepoStatus>,
+    /// Carpeta vigilada y cuántos repos tiene.
+    pub folders: Vec<(String, usize)>,
+    pub ignored: Vec<String>,
+    pub git_updated: Option<f64>,
+    pub git_msg: Option<(String, &'static str)>,
+    /// Repo → «pull» | «push» en curso.
+    pub syncing: Vec<(String, &'static str)>,
+    pub gh: GhInfo,
+}
+
+/// PR, bandeja y despliegues de la cuenta activa de `gh`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GhInfo {
+    /// loading | nogh | noauth | error | ok
+    pub state: &'static str,
+    pub login: Option<String>,
+    pub accounts: Vec<String>,
+    pub review: Vec<crate::dev::github::Pr>,
+    pub mine: Vec<crate::dev::github::Pr>,
+    pub theirs: Vec<crate::dev::github::Pr>,
+    pub merged: Vec<crate::dev::github::Pr>,
+    pub inbox: Vec<crate::dev::github::InboxItem>,
+    pub active: Vec<crate::dev::deploys::Deploy>,
+    pub recent: Vec<crate::dev::deploys::Deploy>,
+    pub updated: Option<f64>,
+    pub msg: Option<(String, &'static str)>,
+    /// PR con una acción en curso (url).
+    pub busy: Vec<String>,
+}
+
+/// Lo que publican los servicios de herramientas para sus páginas.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolsInfo {
+    pub pomo: PomoInfo,
+    pub reminders: Vec<ReminderRow>,
+    pub fx: FxInfo,
+    pub weather: WeatherInfo,
+}
+
+/// Entrada común de todos los `live()`. `now` y `clock24` se inyectan para que las
+/// pruebas comprueben el formato de 12 h sin depender del reloj ni del escritorio.
+#[derive(Debug, Clone, Default)]
+pub struct LiveCtx {
+    pub now: f64,
+    pub clock24: bool,
+    pub media: Option<Media>,
+    pub playing: bool,
+    pub timer_left: Option<f64>,
+    pub battery: Battery,
+    pub volume: Volume,
+    pub wifi: WifiInfo,
+    pub bt: BtInfo,
+    pub radios: Radios,
+    pub modes: Modes,
+    pub net: NetInfo,
+    pub sys: SysInfo,
+    pub privacy: PrivacyInfo,
+    pub downloads: DownloadsInfo,
+    pub drives: Vec<Drive>,
+    /// Estilo elegido y estado de cada función.
+    pub style: String,
+    pub features: Vec<(&'static str, bool)>,
+    pub weather: WeatherInfo,
+    pub fx: FxInfo,
+    pub reminders: Vec<ReminderRow>,
+    pub notifs: Vec<NotifRow>,
+    pub unread: u32,
+    pub tasks: Vec<Activity>,
+    pub pomo: PomoInfo,
+    /// Historial del portapapeles, el más reciente primero.
+    pub clipboard: Vec<String>,
+    pub agents: crate::services::agents::AgentsData,
+    pub agents_running: Vec<&'static str>,
+    pub dev: DevInfo,
+    pub presence: crate::services::presence_rt::PresenceSnap,
+    pub presence_conf: crate::config::Presence,
+    /// epoch en que empezó la grabación que controla la isla.
+    pub record_since: Option<f64>,
+}

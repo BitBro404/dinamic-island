@@ -1,0 +1,23 @@
+[package]
+name = "isla-dinamica"
+version = "0.1.0"
+edition = "2021"
+description = "Isla dinámica para Linux, reescrita en Rust"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gtk = { version = "0.18.2", features = ["v3_24"] }
+gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[[test]]
+name = "panel_gtk"
+harness = false

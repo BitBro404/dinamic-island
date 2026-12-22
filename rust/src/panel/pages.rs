@@ -1,0 +1,2574 @@
+//! Páginas de red y sistema del panel. Cada una se pinta desde su estado puro de `pages`.
+
+use crate::fmt::hm;
+use crate::pages::data::*;
+use crate::pages::format::*;
+use crate::pages::states::*;
+use crate::pages::{tool_visible, Page, FEATURES, TOOLS};
+use crate::panel::ui::{plain, OnCmd};
+use crate::panel::Cmd;
+use crate::ui::draw::Spark;
+use crate::ui::paint::paint_body;
+use crate::ui::skins::{notch_path, skin_for};
+use crate::ui::widgets::{button, icon_image, label, set_accent, set_class};
+use gtk::gio;
+use gtk::prelude::*;
+use gtk::{Align, Label, Orientation, PolicyType, Switch, Widget};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const BLUE: (f64, f64, f64) = (0.04, 0.52, 1.0);
+const GREEN: (f64, f64, f64) = (0.19, 0.82, 0.35);
+const PURPLE: (f64, f64, f64) = (0.75, 0.35, 0.95);
+const ORANGE: (f64, f64, f64) = (1.0, 0.62, 0.04);
+
+/// Estilos que se pueden elegir, en el orden en que se ven.
+const STYLES: [&str; 4] = ["A", "B", "C", "D"];
+
+/// Funciones que esta versión ya tiene: las demás llegan con su página.
+// shortcut: lista a mano, quitarla cuando estén portadas todas
+const READY: [&str; 20] = [
+    "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "netmon", "downloads",
+    "reminders", "fx", "agents", "agent_wait", "servers", "git", "github", "deploys", "long_cmd", "ms", "presence",
+];
+
+/// Lo que el panel necesita de una página.
+pub trait View {
+    fn root(&self) -> &gtk::Box;
+    fn clock(&self) -> &Label;
+    fn render(&self, c: &LiveCtx);
+    /// Se abrió la página.
+    fn enter(&self) {}
+    /// Se cerró el panel o se cambió de página.
+    fn leave(&self) {}
+    /// Espera una confirmación: el panel tarda más en cerrarse.
+    fn waiting(&self) -> bool {
+        false
+    }
+}
+
+pub fn all(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![
+        ("wifi", Box::new(WifiView::new(cmd))),
+        ("bt", Box::new(BtView::new(cmd))),
+        ("network", Box::new(NetworkView::new(cmd))),
+        ("system", Box::new(SystemView::new(cmd))),
+        ("usb", Box::new(UsbView::new(cmd))),
+        ("power", Box::new(PowerView::new(cmd))),
+        ("downloads", Box::new(DownloadsView::new(cmd))),
+        ("more", Box::new(MoreView::new(cmd))),
+    ]
+}
+
+fn send(cmd: &OnCmd, c: Cmd) {
+    (cmd.borrow())(c);
+}
+
+/// Caja de una página con su cabecera: volver, título, hora y un control opcional a la derecha.
+struct Frame {
+    root: gtk::Box,
+    clock: Label,
+}
+
+impl Frame {
+    fn new(cmd: &OnCmd, title: &str, back: &'static str, right: Option<&Widget>) -> Self {
+        let root = gtk::Box::new(Orientation::Vertical, 8);
+        root.set_margin_start(16);
+        root.set_margin_end(16);
+        root.set_margin_top(12);
+        root.set_margin_bottom(14);
+        let head = gtk::Box::new(Orientation::Horizontal, 6);
+        let prev = icon_button("go-previous-symbolic", "Volver", cmd, Cmd::Go(back));
+        head.pack_start(&prev, false, false, 0);
+        head.pack_start(&label(title, Some("title")), true, true, 0);
+        let clock = plain("", "c-time");
+        if let Some(w) = right {
+            w.set_valign(Align::Center);
+            head.pack_end(w, false, false, 0);
+        }
+        head.pack_end(&clock, false, false, 4);
+        root.pack_start(&head, false, false, 0);
+        Self { root, clock }
+    }
+
+    fn add(&self, w: &impl IsA<Widget>) {
+        self.root.pack_start(w, false, false, 0);
+    }
+}
+
+fn vbox(spacing: i32) -> gtk::Box {
+    gtk::Box::new(Orientation::Vertical, spacing)
+}
+
+fn scroller(child: &impl IsA<Widget>, max: i32) -> gtk::ScrolledWindow {
+    let sw = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    sw.set_policy(PolicyType::Never, PolicyType::Automatic);
+    sw.set_propagate_natural_height(true);
+    sw.set_max_content_height(max);
+    sw.add(child);
+    sw
+}
+
+fn cmd_button(cls: &str, text: &str, cmd: &OnCmd, c: Cmd) -> gtk::Button {
+    let b = button(cls, Some(text), None);
+    let cmd = cmd.clone();
+    b.connect_clicked(move |_| send(&cmd, c.clone()));
+    b
+}
+
+fn icon_button(icon: &str, tip: &str, cmd: &OnCmd, c: Cmd) -> gtk::Button {
+    let b = button("ctrl", None, Some(tip));
+    b.add(&icon_image(icon, 0));
+    let cmd = cmd.clone();
+    b.connect_clicked(move |_| send(&cmd, c.clone()));
+    b
+}
+
+/// Interruptor que distingue el clic del usuario del estado que llega del sistema.
+struct Toggle {
+    sw: Switch,
+    lock: Rc<Cell<bool>>,
+}
+
+impl Toggle {
+    fn new(f: impl Fn(bool) + 'static) -> Self {
+        let sw = Switch::new();
+        sw.set_valign(Align::Center);
+        let lock = Rc::new(Cell::new(false));
+        let l = lock.clone();
+        sw.connect_active_notify(move |s| {
+            if !l.get() {
+                f(s.is_active());
+            }
+        });
+        Self { sw, lock }
+    }
+
+    fn set(&self, on: bool) {
+        self.lock.set(true);
+        self.sw.set_active(on);
+        self.lock.set(false);
+    }
+}
+
+/// Fila de lista: icono, título, subtítulo, clic opcional y un control al final.
+fn row(
+    icon: &str,
+    title: &str,
+    sub: &str,
+    accent: Option<&str>,
+    on_click: Option<Box<dyn Fn()>>,
+    extra: Option<&Widget>,
+) -> gtk::Box {
+    let inner = gtk::Box::new(Orientation::Horizontal, 10);
+    inner.pack_start(&icon_image(icon, 24), false, false, 0);
+    let txt = vbox(0);
+    txt.set_valign(Align::Center);
+    txt.pack_start(&label(title, Some("subtitle")), false, false, 0);
+    let s = label(sub, Some("dim"));
+    set_accent(&s, accent);
+    txt.pack_start(&s, false, false, 0);
+    inner.pack_start(&txt, true, true, 0);
+    let area = gtk::Box::new(Orientation::Horizontal, 4);
+    match on_click {
+        Some(f) => {
+            let b = button("row", None, None);
+            b.add(&inner);
+            b.connect_clicked(move |_| f());
+            area.pack_start(&b, true, true, 0);
+        }
+        None => {
+            inner.set_margin_start(8);
+            inner.set_margin_top(6);
+            inner.set_margin_bottom(6);
+            area.pack_start(&inner, true, true, 0);
+        }
+    }
+    if let Some(w) = extra {
+        w.set_valign(Align::Center);
+        area.pack_end(w, false, false, 0);
+    }
+    area
+}
+
+/// Lista que solo se rehace si cambia lo que enseña: rehacerla a mitad de un clic lo perdería.
+struct List<T> {
+    area: gtk::Box,
+    shown: RefCell<Option<T>>,
+}
+
+impl<T: PartialEq> List<T> {
+    fn new(spacing: i32) -> Self {
+        Self {
+            area: vbox(spacing),
+            shown: RefCell::new(None),
+        }
+    }
+
+    fn fill(&self, data: T, build: impl Fn(&T, &dyn Fn(&Widget))) {
+        if self.shown.borrow().as_ref() == Some(&data) {
+            return;
+        }
+        for w in self.area.children() {
+            self.area.remove(&w);
+        }
+        build(&data, &|w| self.area.pack_start(w, false, false, 0));
+        self.area.show_all();
+        *self.shown.borrow_mut() = Some(data);
+    }
+}
+
+fn empty(text: &str) -> Widget {
+    let lb = label(text, Some("dim"));
+    lb.set_xalign(0.5);
+    lb.set_margin_top(10);
+    lb.set_margin_bottom(10);
+    lb.upcast()
+}
+
+fn foot(buttons: &[gtk::Button]) -> gtk::Box {
+    let b = gtk::Box::new(Orientation::Horizontal, 6);
+    for x in buttons {
+        b.pack_end(x, false, false, 0);
+    }
+    b
+}
+
+/// Casilla con título, valor, detalle y gráfica.
+struct Meter {
+    area: gtk::Box,
+    value: Label,
+    sub: Label,
+    spark: Spark,
+}
+
+impl Meter {
+    fn new(title: &str, color: (f64, f64, f64), lo: f64, hi: f64) -> Self {
+        let area = vbox(2);
+        area.style_context().add_class("wtile");
+        area.pack_start(&label(title, Some("dim small")), false, false, 0);
+        let (value, sub) = (label("—", Some("title")), label("", Some("dim small")));
+        let spark = Spark::new(color, lo, hi, 34);
+        area.pack_start(&value, false, false, 0);
+        area.pack_start(&sub, false, false, 0);
+        area.pack_start(&spark.area, false, false, 0);
+        Self { area, value, sub, spark }
+    }
+}
+
+fn meters(items: &[&Meter]) -> gtk::Box {
+    let b = gtk::Box::new(Orientation::Horizontal, 6);
+    b.set_homogeneous(true);
+    for m in items {
+        b.pack_start(&m.area, true, true, 0);
+    }
+    b
+}
+
+macro_rules! frame {
+    () => {
+        fn root(&self) -> &gtk::Box {
+            &self.frame.root
+        }
+        fn clock(&self) -> &Label {
+            &self.frame.clock
+        }
+    };
+}
+
+struct WifiView {
+    frame: Frame,
+    cmd: OnCmd,
+    toggle: Toggle,
+    status: Label,
+    list: List<(Vec<WifiNet>, String)>,
+    ask: gtk::Box,
+    entry: gtk::Entry,
+    /// Red que espera contraseña, y la última que se intentó.
+    target: Rc<RefCell<Option<WifiNet>>>,
+    tried: Rc<RefCell<String>>,
+    state: RefCell<WifiState>,
+}
+
+impl WifiView {
+    fn new(cmd: &OnCmd) -> Self {
+        let c = cmd.clone();
+        let toggle = Toggle::new(move |_| send(&c, Cmd::Quick("wifi")));
+        let frame = Frame::new(cmd, "Wi-Fi", "home", Some(toggle.sw.upcast_ref()));
+        let status = label("", Some("dim"));
+        frame.add(&status);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 230));
+
+        let ask = gtk::Box::new(Orientation::Horizontal, 6);
+        let entry = gtk::Entry::new();
+        entry.set_visibility(false);
+        entry.set_input_purpose(gtk::InputPurpose::Password);
+        ask.pack_start(&entry, true, true, 0);
+        let ok = button("chip", Some("Conectar"), None);
+        ask.pack_start(&ok, false, false, 0);
+        ask.show_all();
+        ask.set_no_show_all(true);
+        ask.hide();
+        frame.add(&ask);
+        let target: Rc<RefCell<Option<WifiNet>>> = Rc::default();
+        let tried: Rc<RefCell<String>> = Rc::default();
+        let (c, t, a, last) = (cmd.clone(), target.clone(), ask.clone(), tried.clone());
+        entry.connect_activate(move |e| {
+            let text = e.text().to_string();
+            if text.is_empty() {
+                return;
+            }
+            if let Some(net) = t.take() {
+                *last.borrow_mut() = net.ssid.clone();
+                send(&c, Cmd::WifiConnect(net, Some(text)));
+            }
+            e.set_text("");
+            a.hide();
+        });
+        let e = entry.clone();
+        ok.connect_clicked(move |_| e.emit_activate());
+        let (t, a) = (target.clone(), ask.clone());
+        entry.connect_key_press_event(move |e, k| {
+            if k.keyval() != gtk::gdk::keys::constants::Escape {
+                return gtk::glib::Propagation::Proceed;
+            }
+            t.take();
+            e.set_text("");
+            a.hide();
+            gtk::glib::Propagation::Stop
+        });
+        frame.add(&foot(&[
+            cmd_button("chip", "Más ajustes", cmd, Cmd::Settings("wifi")),
+            cmd_button("chip", "Buscar redes", cmd, Cmd::WifiScan),
+        ]));
+        Self {
+            frame,
+            cmd: cmd.clone(),
+            toggle,
+            status,
+            list,
+            ask,
+            entry,
+            target,
+            tried,
+            state: RefCell::default(),
+        }
+    }
+}
+
+impl View for WifiView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = self.state.borrow_mut();
+        s.live(c);
+        self.toggle.set(c.wifi.enabled);
+        self.status.set_text(&s.status);
+        set_accent(&self.status, (!c.wifi.error.is_empty()).then_some("red"));
+        // con una clave guardada que ya no vale hay que volver a pedirla
+        let wrong = c.wifi.error.contains("contraseña");
+        self.list.fill((c.wifi.nets.clone(), format!("{}{wrong}", s.empty)), |(nets, _), add| {
+            for (net, v) in nets.iter().zip(&s.rows) {
+                let (cmd, net) = (self.cmd.clone(), net.clone());
+                let (ask, entry) = (self.ask.clone(), self.entry.clone());
+                let (target, tried) = (self.target.clone(), self.tried.clone());
+                let hint = wifi_placeholder(&net.ssid);
+                let click = move || {
+                    if net.inuse {
+                        return;
+                    }
+                    if net.secure && (!net.known || wrong && *tried.borrow() == net.ssid) {
+                        target.replace(Some(net.clone()));
+                        entry.set_placeholder_text(Some(&hint));
+                        entry.set_text("");
+                        ask.show();
+                        return entry.grab_focus();
+                    }
+                    *tried.borrow_mut() = net.ssid.clone();
+                    send(&cmd, Cmd::WifiConnect(net.clone(), None));
+                };
+                let lock = icon_image("network-wireless-encrypted-symbolic", 0);
+                let extra = v.secure.then_some(lock.upcast_ref());
+                let accent = v.connected.then_some("blue");
+                add(row(&v.icon, &v.ssid, &v.sub, accent, Some(Box::new(click)), extra).upcast_ref());
+            }
+            if !s.empty.is_empty() {
+                add(&empty(&s.empty));
+            }
+        });
+    }
+
+    fn enter(&self) {
+        send(&self.cmd, Cmd::WifiScan);
+    }
+
+    fn leave(&self) {
+        self.target.take();
+        self.entry.set_text("");
+        self.ask.hide();
+    }
+}
+
+struct BtView {
+    frame: Frame,
+    cmd: OnCmd,
+    toggle: Toggle,
+    list: List<(Vec<BtDevice>, String)>,
+    state: RefCell<BtState>,
+}
+
+impl BtView {
+    fn new(cmd: &OnCmd) -> Self {
+        let c = cmd.clone();
+        let toggle = Toggle::new(move |_| send(&c, Cmd::Quick("bt")));
+        let frame = Frame::new(cmd, "Bluetooth", "home", Some(toggle.sw.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 250));
+        frame.add(&foot(&[cmd_button(
+            "chip",
+            "Añadir dispositivo",
+            cmd,
+            Cmd::Settings("bluetooth"),
+        )]));
+        Self {
+            frame,
+            cmd: cmd.clone(),
+            toggle,
+            list,
+            state: RefCell::default(),
+        }
+    }
+}
+
+impl View for BtView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = self.state.borrow_mut();
+        s.live(c);
+        self.toggle.sw.set_sensitive(c.bt.available);
+        self.toggle.set(c.bt.powered);
+        let devices = if s.rows.is_empty() { Vec::new() } else { c.bt.devices.clone() };
+        self.list.fill((devices, s.empty.clone()), |(devices, none), add| {
+            for d in devices {
+                let (cmd, path, on) = (self.cmd.clone(), d.path.clone(), !d.connected);
+                let click = move || send(&cmd, Cmd::BtConnect(path.clone(), on));
+                let accent = d.connected.then_some("blue");
+                let sub = bt_device_sub(d, d.busy);
+                add(row(&d.icon, &d.name, &sub, accent, Some(Box::new(click)), None).upcast_ref());
+            }
+            if !none.is_empty() {
+                add(&empty(none));
+            }
+        });
+    }
+}
+
+struct NetworkView {
+    frame: Frame,
+    down: Meter,
+    up: Meter,
+    values: Vec<Label>,
+}
+
+impl NetworkView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Red", "more", None);
+        let down = Meter::new("↓ Bajada", GREEN, 0.0, 1.0);
+        let up = Meter::new("↑ Subida", BLUE, 0.0, 1.0);
+        for m in [&down, &up] {
+            m.area.remove(&m.sub);
+        }
+        frame.add(&meters(&[&down, &up]));
+        let values = net_rows(&NetInfo::default())
+            .iter()
+            .map(|(title, _)| {
+                let r = gtk::Box::new(Orientation::Horizontal, 8);
+                r.pack_start(&label(title, Some("dim")), false, false, 0);
+                let v = label("", Some("subtitle"));
+                v.set_xalign(1.0);
+                r.pack_end(&v, true, true, 0);
+                frame.add(&r);
+                v
+            })
+            .collect();
+        Self { frame, down, up, values }
+    }
+}
+
+impl View for NetworkView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let n = &c.net;
+        let all = n.down_series.iter().chain(&n.up_series);
+        let peak = all.fold(64.0 * 1024.0, |a: f64, b| a.max(*b));
+        let pairs = [(&self.down, &n.down_series, n.down), (&self.up, &n.up_series, n.up)];
+        for (m, series, now) in pairs {
+            m.value.set_text(&rate_or_dash(series, now));
+            m.spark.set_values(series.clone(), None, Some(peak));
+        }
+        let accents = [
+            n.online.map(|on| if on { "green" } else { "red" }),
+            None,
+            None,
+            (!n.vpns.is_empty()).then_some("blue"),
+        ];
+        for ((lb, (_, text)), accent) in self.values.iter().zip(net_rows(n)).zip(accents) {
+            lb.set_text(&text);
+            set_accent(lb, accent);
+        }
+    }
+}
+
+struct SystemView {
+    frame: Frame,
+    cpu: Meter,
+    ram: Meter,
+    temp: Meter,
+    top: List<Vec<(String, String, String)>>,
+    state: RefCell<SystemState>,
+}
+
+impl SystemView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Sistema", "more", None);
+        let cpu = Meter::new("CPU", BLUE, 0.0, 100.0);
+        let ram = Meter::new("Memoria", PURPLE, 0.0, 100.0);
+        let temp = Meter::new("Temperatura", ORANGE, 30.0, 100.0);
+        frame.add(&meters(&[&cpu, &ram, &temp]));
+        frame.add(&label(SYSTEM_SECTION, Some("section")));
+        let top = List::new(4);
+        frame.add(&top.area);
+        frame.add(&foot(&[cmd_button("chip", "Monitor del sistema", cmd, Cmd::Monitor)]));
+        Self {
+            frame,
+            cpu,
+            ram,
+            temp,
+            top,
+            state: RefCell::default(),
+        }
+    }
+}
+
+impl View for SystemView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = self.state.borrow_mut();
+        s.live(c);
+        let m = &c.sys;
+        for (meter, value, sub, series) in [
+            (&self.cpu, &s.cpu, &s.cpu_sub, &m.cpu_series),
+            (&self.ram, &s.ram, &s.ram_sub, &m.ram_series),
+            (&self.temp, &s.temp, &s.temp_sub, &m.temp_series),
+        ] {
+            meter.value.set_text(value);
+            meter.sub.set_text(sub);
+            meter.spark.set_values(series.clone(), None, None);
+        }
+        let busy = m.cpu_series.last().is_some_and(|v| *v > 90.0);
+        set_accent(&self.cpu.value, busy.then_some("red"));
+        let hot = match m.temp_series.last() {
+            Some(t) if *t >= 90.0 => Some("red"),
+            Some(t) if *t >= 80.0 => Some("orange"),
+            _ => None,
+        };
+        set_accent(&self.temp.value, hot);
+        self.top.fill(s.top.clone(), |top, add| {
+            for (i, (name, ram, cpu)) in top.iter().enumerate() {
+                let r = gtk::Box::new(Orientation::Horizontal, 8);
+                r.pack_start(&label(name, Some("subtitle")), true, true, 0);
+                r.pack_start(&plain(ram, "dim"), false, false, 0);
+                let p = plain(cpu, "subtitle");
+                p.set_xalign(1.0);
+                p.set_size_request(48, -1);
+                set_accent(&p, (m.top[i].1 >= 50.0).then_some("orange"));
+                r.pack_start(&p, false, false, 0);
+                add(r.upcast_ref());
+            }
+        });
+    }
+}
+
+struct UsbView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<Vec<Drive>>,
+}
+
+impl UsbView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "USB", "home", None);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 250));
+        Self {
+            frame,
+            cmd: cmd.clone(),
+            list,
+        }
+    }
+}
+
+impl View for UsbView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        self.list.fill(c.drives.clone(), |drives, add| {
+            for d in drives {
+                let (cmd, id) = (self.cmd.clone(), d.id.clone());
+                let click = move || send(&cmd, Cmd::OpenDrive(id.clone()));
+                let eject = Cmd::Eject(d.id.clone());
+                let out = icon_button("media-eject-symbolic", "Expulsar", &self.cmd, eject);
+                let sub = usb_row_text(d.mounted);
+                let click = Some(Box::new(click) as Box<dyn Fn()>);
+                add(row(&d.icon, &d.name, &sub, None, click, Some(out.upcast_ref())).upcast_ref());
+            }
+            if drives.is_empty() {
+                add(&empty(USB_EMPTY));
+            }
+        });
+    }
+}
+
+struct PowerView {
+    frame: Frame,
+    buttons: Vec<(&'static str, gtk::Button, Label)>,
+    hint: Label,
+    state: Rc<RefCell<PowerState>>,
+}
+
+const POWER_ICONS: [(&str, &str); 5] = [
+    ("lock", "system-lock-screen-symbolic"),
+    ("logout", "system-log-out-symbolic"),
+    ("suspend", "system-suspend-symbolic"),
+    ("reboot", "system-reboot-symbolic"),
+    ("off", "system-shutdown-symbolic"),
+];
+
+impl PowerView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Energía", "home", None);
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        line.set_halign(Align::Center);
+        let hint = plain("", "dim small");
+        hint.set_xalign(0.5);
+        let state: Rc<RefCell<PowerState>> = Rc::default();
+        let buttons: Vec<_> = POWER_ICONS
+            .iter()
+            .map(|(key, icon)| {
+                let b = button("big", None, None);
+                let inner = vbox(4);
+                inner.pack_start(&icon_image(icon, 22), false, false, 0);
+                let lb = plain(&state.borrow().label(key), "small");
+                lb.set_xalign(0.5);
+                inner.pack_start(&lb, false, false, 0);
+                b.add(&inner);
+                line.pack_start(&b, false, false, 0);
+                (*key, b, lb)
+            })
+            .collect();
+        for (key, b, _) in &buttons {
+            let (cmd, state, all, hint, key) =
+                (cmd.clone(), state.clone(), buttons.clone(), hint.clone(), *key);
+            b.connect_clicked(move |_| {
+                let now = gtk::glib::monotonic_time() as f64 / 1e6;
+                let action = state.borrow_mut().click(key, now);
+                Self::paint(&state.borrow(), &all, &hint);
+                if let Some(a) = action {
+                    send(&cmd, Cmd::Power(a));
+                }
+            });
+        }
+        frame.add(&line);
+        frame.add(&hint);
+        Self {
+            frame,
+            buttons,
+            hint,
+            state,
+        }
+    }
+
+    fn paint(s: &PowerState, buttons: &[(&'static str, gtk::Button, Label)], hint: &Label) {
+        for (key, b, lb) in buttons {
+            set_class(b, "confirm", s.confirm == Some(*key));
+            lb.set_text(&s.label(key));
+        }
+        hint.set_text(s.hint());
+    }
+}
+
+impl View for PowerView {
+    frame!();
+
+    fn render(&self, _: &LiveCtx) {
+        let mut s = self.state.borrow_mut();
+        if let Some(key) = s.confirm {
+            s.expire(key, gtk::glib::monotonic_time() as f64 / 1e6);
+        }
+        Self::paint(&s, &self.buttons, &self.hint);
+    }
+
+    fn leave(&self) {
+        self.state.borrow_mut().on_collapse();
+        Self::paint(&self.state.borrow(), &self.buttons, &self.hint);
+    }
+
+    fn waiting(&self) -> bool {
+        self.state.borrow().waiting()
+    }
+}
+
+/// Filas que enseña Descargas: en curso, detenidas y recientes, como (nombre, detalle, ruta).
+type DownloadRows = [Vec<(String, String, String)>; 3];
+
+struct DownloadsView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<DownloadRows>,
+}
+
+impl DownloadsView {
+    fn new(cmd: &OnCmd) -> Self {
+        let open = cmd_button("chip", "Abrir carpeta", cmd, Cmd::OpenDownloads);
+        let frame = Frame::new(cmd, "Descargas", "more", Some(open.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 400));
+        Self {
+            frame,
+            cmd: cmd.clone(),
+            list,
+        }
+    }
+}
+
+/// Icono del tipo de archivo según su nombre.
+fn file_icon(name: &str) -> String {
+    let (kind, _) = gio::content_type_guess(Some(name), &[]);
+    let icon = gio::content_type_get_symbolic_icon(&kind).downcast::<gio::ThemedIcon>();
+    let first = icon.ok().and_then(|i| i.names().first().map(|n| n.to_string()));
+    first.unwrap_or_else(|| "text-x-generic-symbolic".into())
+}
+
+impl View for DownloadsView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let d = &c.downloads;
+        let rows = |list: &[DownloadRow], sub: &dyn Fn(&DownloadRow) -> String| {
+            let one = |x: &DownloadRow| (x.name.clone(), sub(x), x.path.clone());
+            list.iter().map(one).collect::<Vec<_>>()
+        };
+        let data = [
+            rows(&d.active, &download_active_sub),
+            rows(&d.stalled, &|x| download_stalled_sub(x, c.now)),
+            rows(&d.recent, &|x| download_recent_sub(x, c.now)),
+        ];
+        self.list.fill(data, |[active, stalled, recent], add| {
+            let head = |text: &str, first: bool| {
+                let lb = label(text, Some("section"));
+                lb.set_margin_top(if first { 0 } else { 6 });
+                add(lb.upcast_ref());
+            };
+            let folder = |path: &str| {
+                let show = Cmd::ShowFile(path.into());
+                icon_button("folder-open-symbolic", "Mostrar en la carpeta", &self.cmd, show)
+            };
+            let arrow = "folder-download-symbolic";
+            if !active.is_empty() {
+                head(&download_header(active.len()), true);
+            }
+            for (name, sub, _) in active {
+                add(row(arrow, name, sub, Some("blue"), None, None).upcast_ref());
+            }
+            if !stalled.is_empty() {
+                head("DETENIDAS", active.is_empty());
+            }
+            for (name, sub, path) in stalled {
+                add(row(arrow, name, sub, None, None, Some(folder(path).upcast_ref())).upcast_ref());
+            }
+            head("RECIENTES", active.is_empty() && stalled.is_empty());
+            for (name, sub, path) in recent {
+                let (cmd, file) = (self.cmd.clone(), path.clone());
+                let click = move || send(&cmd, Cmd::OpenFile(file.clone()));
+                let click = Some(Box::new(click) as Box<dyn Fn()>);
+                let extra = folder(path);
+                let icon = file_icon(name);
+                add(row(&icon, name, sub, None, click, Some(extra.upcast_ref())).upcast_ref());
+            }
+            if recent.is_empty() {
+                add(&empty(DOWNLOADS_EMPTY));
+            }
+        });
+    }
+}
+
+/// Más: apariencia, herramientas e interruptores de cada función.
+struct MoreView {
+    frame: Frame,
+    looks: Vec<(&'static str, gtk::Button)>,
+    tools: Vec<(&'static crate::pages::Tool, gtk::Button)>,
+    switches: Vec<(&'static str, Toggle)>,
+    dark: Rc<Cell<bool>>,
+}
+
+impl MoreView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Más", "home", None);
+        let body = vbox(8);
+        body.pack_start(&label("APARIENCIA", Some("section")), false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 5);
+        line.set_homogeneous(true);
+        let dark = Rc::new(Cell::new(false));
+        let looks = STYLES
+            .iter()
+            .map(|key| {
+                let name = skin_for(key, false).name;
+                let b = button("look", None, Some(&format!("Estilo {name}")));
+                let inner = vbox(4);
+                inner.pack_start(&sample(key, &dark), false, false, 0);
+                let lb = label(name, Some("time-small"));
+                lb.set_xalign(0.5);
+                inner.pack_start(&lb, false, false, 0);
+                b.add(&inner);
+                let cmd = cmd.clone();
+                b.connect_clicked(move |_| send(&cmd, Cmd::Style(key)));
+                line.pack_start(&b, true, true, 0);
+                (*key, b)
+            })
+            .collect();
+        body.pack_start(&line, false, false, 0);
+
+        body.pack_start(&label("HERRAMIENTAS", Some("section")), false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 5);
+        let tools = TOOLS
+            .iter()
+            .map(|t| {
+                let b = act_button(t.icon, t.text, t.tip, cmd, Cmd::Go(t.page));
+                b.set_size_request(76, -1);
+                b.show_all();
+                b.set_no_show_all(true);
+                line.pack_start(&b, false, false, 0);
+                (t, b)
+            })
+            .collect();
+        body.pack_start(&line, false, false, 0);
+
+        let head = label("FUNCIONES", Some("section"));
+        head.set_margin_top(6);
+        body.pack_start(&head, false, false, 0);
+        let switches = FEATURES
+            .iter()
+            .filter(|f| READY.contains(&f.key))
+            .map(|f| {
+                let line = gtk::Box::new(Orientation::Horizontal, 10);
+                let txt = vbox(0);
+                txt.set_valign(Align::Center);
+                txt.pack_start(&label(f.title, Some("subtitle")), false, false, 0);
+                let desc = label(f.desc, Some("dim small"));
+                desc.set_line_wrap(true);
+                desc.set_lines(2);
+                txt.pack_start(&desc, false, false, 0);
+                line.pack_start(&txt, true, true, 0);
+                let c = cmd.clone();
+                let t = Toggle::new(move |on| send(&c, Cmd::Feature(f.key, on)));
+                line.pack_end(&t.sw, false, false, 0);
+                body.pack_start(&line, false, false, 0);
+                (f.key, t)
+            })
+            .collect();
+        frame.add(&scroller(&body, 420));
+        Self {
+            frame,
+            looks,
+            tools,
+            switches,
+            dark,
+        }
+    }
+}
+
+/// Botón cuadrado de acceso: icono y nombre.
+pub fn act_button(icon: &str, text: &str, tip: &str, cmd: &OnCmd, c: Cmd) -> gtk::Button {
+    let b = button("act", None, Some(tip));
+    let inner = vbox(3);
+    inner.set_valign(Align::Center);
+    inner.pack_start(&icon_image(icon, 18), false, false, 0);
+    let lb = plain(text, "time-small");
+    lb.set_xalign(0.5);
+    inner.pack_start(&lb, false, false, 0);
+    b.add(&inner);
+    let cmd = cmd.clone();
+    b.connect_clicked(move |_| send(&cmd, c.clone()));
+    b
+}
+
+/// Muestra de un estilo: su muesca sobre un fondo mitad claro y mitad oscuro.
+fn sample(key: &'static str, dark: &Rc<Cell<bool>>) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_size_request(84, 40);
+    let dark = dark.clone();
+    area.connect_draw(move |a, cr| {
+        let (w, h) = (a.allocated_width() as f64, a.allocated_height() as f64);
+        for (x, shade) in [(0.0, 0.85), (w / 2.0, 0.25)] {
+            cr.set_source_rgb(shade, shade, shade);
+            cr.rectangle(x, 0.0, w / 2.0, h);
+            let _ = cr.fill();
+        }
+        let skin = skin_for(key, dark.get());
+        let (w, h) = (w - 32.0, 24.0);
+        cr.translate(16.0, 0.0);
+        paint_body(cr, &notch_path(Some("top"), w, h), &skin, skin.alpha, w, h, Some("top"));
+        gtk::glib::Propagation::Stop
+    });
+    area
+}
+
+impl View for MoreView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let on = |key: &str| c.features.iter().any(|(k, on)| *k == key && *on);
+        for (key, b) in &self.looks {
+            set_class(b, "on", *key == c.style);
+        }
+        if self.dark.replace(c.modes.dark) != c.modes.dark {
+            self.frame.root.queue_draw();
+        }
+        for (t, b) in &self.tools {
+            b.set_visible(tool_visible(t, on));
+        }
+        for (key, t) in &self.switches {
+            t.set(on(key));
+        }
+    }
+}
+
+/// Hora de la cabecera.
+pub fn set_clock(v: &dyn View, c: &LiveCtx) {
+    v.clock().set_text(&hm(c.now, c.clock24));
+}
+
+/// Herramientas: temporizador, Pomodoro, copias, recordatorios, dólar y clima.
+pub fn tools(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![
+        ("timer", Box::new(TimerView::new(cmd))),
+        ("pomo", Box::new(PomoView::new(cmd))),
+        ("clip", Box::new(ClipView::new(cmd))),
+        ("reminders", Box::new(RemindersView::new(cmd))),
+        ("fx", Box::new(FxView::new(cmd))),
+        ("weather", Box::new(WeatherView::new(cmd))),
+    ]
+}
+
+fn centered(text: &str, cls: &str) -> Label {
+    let lb = label(text, Some(cls));
+    lb.set_xalign(0.5);
+    lb.set_ellipsize(gtk::pango::EllipsizeMode::None);
+    lb
+}
+
+/// Rejilla de botones «chip» de ancho igual.
+fn chips(per_line: u32, items: &[(&str, Cmd)], cmd: &OnCmd) -> gtk::FlowBox {
+    let fb = gtk::FlowBox::new();
+    fb.set_selection_mode(gtk::SelectionMode::None);
+    fb.set_min_children_per_line(per_line);
+    fb.set_max_children_per_line(per_line);
+    fb.set_homogeneous(true);
+    fb.set_column_spacing(6);
+    fb.set_row_spacing(6);
+    for (text, c) in items {
+        fb.add(&cmd_button("chip", text, cmd, c.clone()));
+    }
+    fb
+}
+
+struct TimerView {
+    frame: Frame,
+    big: Label,
+    stop: gtk::Button,
+}
+
+impl TimerView {
+    fn new(cmd: &OnCmd) -> Self {
+        let stop = cmd_button("chip danger", "Detener", cmd, Cmd::Timer(0));
+        stop.show_all();
+        stop.set_no_show_all(true);
+        let frame = Frame::new(cmd, "Temporizador", "home", Some(stop.upcast_ref()));
+        let big = centered("—", "huge");
+        frame.add(&big);
+        let items: Vec<(String, Cmd)> = [1, 3, 5, 10, 15, 25, 30, 45, 60, 90]
+            .iter()
+            .map(|m| (format!("{m} min"), Cmd::Timer(*m)))
+            .collect();
+        let items: Vec<(&str, Cmd)> = items.iter().map(|(t, c)| (t.as_str(), c.clone())).collect();
+        frame.add(&chips(5, &items, cmd));
+        Self { frame, big, stop }
+    }
+}
+
+impl View for TimerView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = TimerState::default();
+        s.live(c);
+        self.big.set_text(&s.text);
+        set_accent(&self.big, s.stop_visible.then_some("orange"));
+        self.stop.set_visible(s.stop_visible);
+    }
+}
+
+struct PomoView {
+    frame: Frame,
+    phase: Label,
+    time: Label,
+    cycle: Label,
+    play: gtk::Image,
+}
+
+impl PomoView {
+    fn new(cmd: &OnCmd) -> Self {
+        let reset = cmd_button("chip", "Reiniciar", cmd, Cmd::Pomo("reset"));
+        let frame = Frame::new(cmd, "Pomodoro", "home", Some(reset.upcast_ref()));
+        let (phase, time, cycle) = (centered("", "subtitle"), centered("", "huge"), centered("", "dim"));
+        for w in [&phase, &time, &cycle] {
+            frame.add(w);
+        }
+        let ctr = gtk::Box::new(Orientation::Horizontal, 16);
+        ctr.set_halign(Align::Center);
+        let play = icon_image("media-playback-start-symbolic", 24);
+        let b = button("ctrl", None, Some("Iniciar / pausar"));
+        b.add(&play);
+        let c = cmd.clone();
+        b.connect_clicked(move |_| send(&c, Cmd::Pomo("toggle")));
+        ctr.pack_start(&b, false, false, 0);
+        let skip = icon_button("media-skip-forward-symbolic", "Saltar a la siguiente fase", cmd, Cmd::Pomo("skip"));
+        ctr.pack_start(&skip, false, false, 0);
+        frame.add(&ctr);
+        Self { frame, phase, time, cycle, play }
+    }
+}
+
+impl View for PomoView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = PomoState::default();
+        s.live(c);
+        self.phase.set_text(&s.phase);
+        set_accent(&self.phase, Some(&s.accent));
+        self.time.set_text(&s.time);
+        set_accent(&self.time, c.pomo.active.then_some(s.accent.as_str()));
+        self.cycle.set_text(&s.cycle);
+        let icon = if c.pomo.running { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" };
+        self.play.set_from_icon_name(Some(icon), gtk::IconSize::LargeToolbar);
+    }
+}
+
+struct ClipView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<Vec<String>>,
+}
+
+impl ClipView {
+    fn new(cmd: &OnCmd) -> Self {
+        let clear = cmd_button("chip danger", "Borrar todo", cmd, Cmd::ClipClear);
+        let frame = Frame::new(cmd, "Portapapeles", "home", Some(clear.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 280));
+        Self { frame, cmd: cmd.clone(), list }
+    }
+}
+
+impl View for ClipView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        self.list.fill(c.clipboard.clone(), |items, add| {
+            for t in items {
+                let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+                let lines = t.lines().count().max(1);
+                let n = t.chars().count();
+                let sub = if lines > 1 { format!("{lines} líneas · {n} caracteres") } else { format!("{n} caracteres") };
+                let rm = icon_button("window-close-symbolic", "Quitar", &self.cmd, Cmd::ClipDel(t.clone()));
+                let (cmd, text) = (self.cmd.clone(), t.clone());
+                let click = Box::new(move || send(&cmd, Cmd::Copy(text.clone()))) as Box<dyn Fn()>;
+                add(row("edit-paste-symbolic", &one, &sub, None, Some(click), Some(rm.upcast_ref())).upcast_ref());
+            }
+            if items.is_empty() {
+                add(&empty("Copia algo y aparecerá aquí"));
+            }
+        });
+    }
+}
+
+/// «Mañana» de los recordatorios: mañana a las 9:00, hora local.
+fn tomorrow_9() -> Option<f64> {
+    let d = gtk::glib::DateTime::now_local().ok()?.add_days(1).ok()?;
+    let at = gtk::glib::DateTime::from_local(d.year(), d.month(), d.day_of_month(), 9, 0, 0.0).ok()?;
+    Some(at.to_unix() as f64)
+}
+
+struct RemindersView {
+    frame: Frame,
+    cmd: OnCmd,
+    entry: gtk::Entry,
+    hint: Label,
+    list: List<Vec<(String, String, String, bool)>>,
+    state: Rc<RefCell<RemindersState>>,
+    /// Último aviso de «listo» o «falta texto»: gana a la pista hasta que se escriba.
+    note: Rc<RefCell<Option<(String, &'static str)>>>,
+}
+
+impl RemindersView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Recordatorios", "home", None);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("¿Qué te recuerdo? «llamar a Ana en 20 min»"));
+        frame.add(&entry);
+        let hint = label("", Some("dim small"));
+        frame.add(&hint);
+        let state: Rc<RefCell<RemindersState>> = Rc::default();
+        let note: Rc<RefCell<Option<(String, &'static str)>>> = Rc::default();
+        let quick: [(&str, Option<f64>); 6] = [
+            ("5 min", Some(5.0)),
+            ("15 min", Some(15.0)),
+            ("30 min", Some(30.0)),
+            ("1 h", Some(60.0)),
+            ("2 h", Some(120.0)),
+            ("Mañana", None),
+        ];
+        let add = {
+            let (cmd, e, n) = (cmd.clone(), entry.clone(), note.clone());
+            Rc::new(move |mins: Option<Option<f64>>| {
+                let text = e.text().trim().to_string();
+                if text.is_empty() {
+                    *n.borrow_mut() = Some(("Primero escribe qué te recuerdo".into(), "orange"));
+                    e.grab_focus();
+                    return;
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                let at = match mins {
+                    None => None,
+                    Some(Some(m)) => Some(now + m * 60.0),
+                    Some(None) => tomorrow_9(),
+                };
+                e.set_text("");
+                *n.borrow_mut() = Some((format!("Listo: «{text}»"), "green"));
+                send(&cmd, Cmd::ReminderAdd(text, at));
+            })
+        };
+        let a = add.clone();
+        entry.connect_activate(move |_| a(None));
+        let (n, st) = (note.clone(), state.clone());
+        entry.connect_changed(move |e| {
+            if !e.text().is_empty() {
+                n.borrow_mut().take();
+            }
+            st.borrow_mut().set_entry(e.text().trim());
+        });
+        let fb = gtk::FlowBox::new();
+        fb.set_selection_mode(gtk::SelectionMode::None);
+        fb.set_min_children_per_line(6);
+        fb.set_max_children_per_line(6);
+        fb.set_homogeneous(true);
+        fb.set_column_spacing(6);
+        for (text, mins) in quick {
+            let b = button("chip", Some(text), None);
+            let a = add.clone();
+            b.connect_clicked(move |_| a(Some(mins)));
+            fb.add(&b);
+        }
+        frame.add(&fb);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 300));
+        Self { frame, cmd: cmd.clone(), entry, hint, list, state, note }
+    }
+}
+
+impl View for RemindersView {
+    frame!();
+
+    fn enter(&self) {
+        let e = self.entry.clone();
+        gtk::glib::idle_add_local_once(move || e.grab_focus());
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = self.state.borrow_mut();
+        s.live(c);
+        match self.note.borrow().as_ref() {
+            Some((text, accent)) => {
+                self.hint.set_text(text);
+                set_accent(&self.hint, Some(accent));
+            }
+            None => {
+                self.hint.set_text(&s.hint);
+                let parsed = s.hint.starts_with("Te aviso");
+                set_accent(&self.hint, parsed.then_some("blue"));
+            }
+        }
+        let rows: Vec<_> = c
+            .reminders
+            .iter()
+            .zip(&s.rows)
+            .map(|(r, v)| (r.id.clone(), v.text.clone(), v.sub.clone(), v.soon))
+            .collect();
+        let header = s.header.clone();
+        self.list.fill(rows, |rows, add| {
+            if !rows.is_empty() {
+                add(label(&header, Some("section")).upcast_ref());
+            }
+            for (id, text, sub, soon) in rows {
+                let del = icon_button("edit-delete-symbolic", "Borrar", &self.cmd, Cmd::ReminderDel(id.clone()));
+                let accent = soon.then_some("orange");
+                add(row("alarm-symbolic", text, sub, accent, None, Some(del.upcast_ref())).upcast_ref());
+            }
+            if rows.is_empty() {
+                add(&empty("No tienes recordatorios"));
+            }
+        });
+    }
+
+    fn leave(&self) {
+        self.note.borrow_mut().take();
+    }
+}
+
+struct FxView {
+    frame: Frame,
+    big: Label,
+    change: Label,
+    day: Label,
+    range: Label,
+    spark: Spark,
+    usd: gtk::Entry,
+    cop: gtk::Entry,
+    source: Label,
+    trm: Rc<Cell<Option<f64>>>,
+}
+
+impl FxView {
+    fn new(cmd: &OnCmd) -> Self {
+        let refresh = icon_button("view-refresh-symbolic", "Actualizar", cmd, Cmd::FxRefresh);
+        let frame = Frame::new(cmd, "Dólar hoy", "home", Some(refresh.upcast_ref()));
+        let top = gtk::Box::new(Orientation::Horizontal, 10);
+        let big = label("—", Some("huge"));
+        top.pack_start(&big, false, false, 0);
+        let side = vbox(0);
+        side.set_valign(Align::Center);
+        let (change, day) = (label("", Some("subtitle")), label("", Some("dim small")));
+        side.pack_start(&change, false, false, 0);
+        side.pack_start(&day, false, false, 0);
+        top.pack_start(&side, true, true, 0);
+        frame.add(&top);
+        let tile = vbox(4);
+        tile.style_context().add_class("wtile");
+        let head = gtk::Box::new(Orientation::Horizontal, 0);
+        head.pack_start(&label("Últimos 30 días", Some("dim small")), true, true, 0);
+        let range = label("", Some("dim small"));
+        head.pack_end(&range, false, false, 0);
+        tile.pack_start(&head, false, false, 0);
+        let spark = Spark::new(GREEN, 0.0, 1.0, 48);
+        tile.pack_start(&spark.area, false, false, 0);
+        frame.add(&tile);
+        frame.add(&label("CONVERTIR", Some("section")));
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(8);
+        grid.set_row_spacing(6);
+        let (usd, cop) = (gtk::Entry::new(), gtk::Entry::new());
+        usd.set_placeholder_text(Some("1"));
+        for (i, (name, e)) in [("USD", &usd), ("COP", &cop)].into_iter().enumerate() {
+            e.set_hexpand(true);
+            e.set_input_purpose(gtk::InputPurpose::Number);
+            grid.attach(&label(name, Some("subtitle")), 0, i as i32, 1, 1);
+            grid.attach(e, 1, i as i32, 1, 1);
+        }
+        frame.add(&grid);
+        let source = label("", Some("dim small"));
+        frame.add(&source);
+        let trm: Rc<Cell<Option<f64>>> = Rc::default();
+        let lock = Rc::new(Cell::new(false));
+        for (src, dst, from_usd) in [(&usd, &cop, true), (&cop, &usd, false)] {
+            let (dst, trm, lock) = (dst.clone(), trm.clone(), lock.clone());
+            src.connect_changed(move |e| {
+                let Some(v) = trm.get() else { return };
+                if lock.replace(true) {
+                    return;
+                }
+                dst.set_text(&fx_convert(&e.text(), v, from_usd));
+                lock.set(false);
+            });
+        }
+        Self { frame, big, change, day, range, spark, usd, cop, source, trm }
+    }
+}
+
+impl View for FxView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = FxState::default();
+        s.live(c);
+        self.big.set_text(&s.big);
+        self.change.set_text(&s.change);
+        let up = c.fx.trm.zip(c.fx.prev).map(|(t, p)| t.total_cmp(&p));
+        set_accent(&self.change, match up {
+            Some(std::cmp::Ordering::Greater) => Some("red"),
+            Some(std::cmp::Ordering::Less) => Some("green"),
+            _ => None,
+        });
+        self.day.set_text(&s.day);
+        self.range.set_text(&s.range);
+        let vals: Vec<f64> = c.fx.history.iter().map(|(_, v)| *v).collect();
+        if let (Some(lo), Some(hi)) = (vals.iter().copied().reduce(f64::min), vals.iter().copied().reduce(f64::max)) {
+            let pad = ((hi - lo) * 0.15).max(1.0);
+            self.spark.set_values(vals, Some(lo - pad), Some(hi + pad));
+        }
+        self.cop.set_placeholder_text(Some(&s.cop_placeholder));
+        self.source.set_text(&s.source);
+        if self.trm.replace(c.fx.trm) != c.fx.trm && c.fx.trm.is_some() {
+            let t = self.usd.text();
+            self.usd.set_text("");
+            self.usd.set_text(&t); // recalcula con la TRM nueva
+        }
+    }
+}
+
+const TILE_NAMES: [(&str, &str); 8] = [
+    ("feels", "Sensación"),
+    ("humidity", "Humedad"),
+    ("wind", "Viento"),
+    ("clouds", "Nubes"),
+    ("rain", "Lluvia hoy"),
+    ("uv", "Índice UV"),
+    ("sunrise", "Amanecer"),
+    ("sunset", "Atardecer"),
+];
+
+struct WeatherView {
+    frame: Frame,
+    icon: crate::ui::draw::WeatherIcon,
+    temp: Label,
+    desc: Label,
+    place: Label,
+    range: Label,
+    tiles: Vec<(&'static str, Label)>,
+    hours: List<Vec<(String, String, String, String)>>,
+    days: List<Vec<(String, String, String, String, String)>>,
+    entry: gtk::Entry,
+    status: Label,
+}
+
+impl WeatherView {
+    fn new(cmd: &OnCmd) -> Self {
+        let refresh = icon_button("view-refresh-symbolic", "Actualizar", cmd, Cmd::WeatherRefresh);
+        let frame = Frame::new(cmd, "Clima", "home", Some(refresh.upcast_ref()));
+        let body = vbox(10);
+        let now = gtk::Box::new(Orientation::Horizontal, 14);
+        let icon = crate::ui::draw::WeatherIcon::new(64, true);
+        now.pack_start(&icon.area, false, false, 0);
+        let temp = label("—", Some("huge"));
+        temp.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        now.pack_start(&temp, false, false, 0);
+        let info = vbox(2);
+        info.set_valign(Align::Center);
+        let (desc, place, range) = (label("", Some("subtitle")), label("", Some("dim")), label("", Some("dim")));
+        for w in [&desc, &place, &range] {
+            info.pack_start(w, false, false, 0);
+        }
+        now.pack_start(&info, true, true, 0);
+        body.pack_start(&now, false, false, 0);
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(6);
+        grid.set_row_spacing(6);
+        grid.set_column_homogeneous(true);
+        let tiles = TILE_NAMES
+            .iter()
+            .enumerate()
+            .map(|(n, (key, title))| {
+                let t = vbox(1);
+                t.style_context().add_class("wtile");
+                t.pack_start(&label(title, Some("dim small")), false, false, 0);
+                let v = label("—", Some("wtile-v"));
+                t.pack_start(&v, false, false, 0);
+                grid.attach(&t, n as i32 % 4, n as i32 / 4, 1, 1);
+                (*key, v)
+            })
+            .collect();
+        body.pack_start(&grid, false, false, 0);
+        body.pack_start(&label("PRÓXIMAS 24 HORAS", Some("section")), false, false, 0);
+        let hours = List::new(0);
+        hours.area.set_orientation(Orientation::Horizontal);
+        hours.area.set_spacing(2);
+        let hsw = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        hsw.set_policy(PolicyType::Automatic, PolicyType::Never);
+        hsw.set_propagate_natural_height(true);
+        hsw.add(&hours.area);
+        body.pack_start(&hsw, false, false, 0);
+        body.pack_start(&label("PRÓXIMOS 7 DÍAS", Some("section")), false, false, 0);
+        let days = List::new(2);
+        body.pack_start(&days.area, false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        line.set_margin_top(4);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Ciudad (p. ej. Medellín)"));
+        line.pack_start(&icon_image("find-location-symbolic", 16), false, false, 0);
+        line.pack_start(&entry, true, true, 0);
+        let change = button("chip", Some("Cambiar"), None);
+        line.pack_start(&change, false, false, 0);
+        body.pack_start(&line, false, false, 0);
+        let set_city = {
+            let c = cmd.clone();
+            move |e: &gtk::Entry| {
+                let text = e.text().trim().to_string();
+                e.set_text("");
+                if !text.is_empty() {
+                    send(&c, Cmd::City(text));
+                }
+            }
+        };
+        let s = set_city.clone();
+        entry.connect_activate(move |e| s(e));
+        let e = entry.clone();
+        change.connect_clicked(move |_| set_city(&e));
+        let status = label("", Some("dim small"));
+        body.pack_start(&status, false, false, 0);
+        frame.add(&scroller(&body, 470));
+        Self { frame, icon, temp, desc, place, range, tiles, hours, days, entry, status }
+    }
+}
+
+impl View for WeatherView {
+    frame!();
+
+    fn leave(&self) {
+        self.entry.set_text("");
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let mut s = WeatherState::default();
+        s.live(c);
+        self.status.set_text(&s.status);
+        set_accent(&self.status, (c.weather.error.is_some() && !c.weather.loading).then_some("red"));
+        self.place.set_text(&s.place);
+        let Some(d) = &c.weather.data else { return };
+        self.icon.set_kind(&d.kind);
+        self.temp.set_text(&s.temp);
+        self.desc.set_text(&s.desc);
+        self.range.set_text(&s.range);
+        for (key, value) in &s.tiles {
+            if let Some((_, lb)) = self.tiles.iter().find(|(k, _)| k == key) {
+                lb.set_text(value);
+                lb.set_tooltip_text(Some(&if *key == "wind" { wind_tooltip(d) } else { value.clone() }));
+            }
+        }
+        let hours: Vec<_> = d
+            .hours
+            .iter()
+            .zip(&s.hours)
+            .map(|(h, (lb, t, pop))| (lb.clone(), h.kind.clone(), t.clone(), pop.clone()))
+            .collect();
+        self.hours.fill(hours, |hours, add| {
+            for (lb, kind, t, pop) in hours {
+                let col = vbox(3);
+                col.set_size_request(44, -1);
+                col.pack_start(&centered(lb, "hour"), false, false, 0);
+                let ic = crate::ui::draw::WeatherIcon::new(24, false);
+                ic.set_kind(kind);
+                col.pack_start(&ic.area, false, false, 0);
+                col.pack_start(&centered(t, "subtitle"), false, false, 0);
+                col.pack_start(&centered(pop, "pop"), false, false, 0);
+                add(col.upcast_ref());
+            }
+        });
+        let days: Vec<_> = d
+            .days
+            .iter()
+            .zip(&s.days)
+            .map(|(x, (n, lo, hi, pop))| (n.clone(), x.kind.clone(), pop.clone(), lo.clone(), hi.clone()))
+            .collect();
+        self.days.fill(days, |days, add| {
+            for (name, kind, pop, lo, hi) in days {
+                let line = gtk::Box::new(Orientation::Horizontal, 10);
+                let n = label(name, Some("subtitle"));
+                n.set_size_request(62, -1);
+                line.pack_start(&n, false, false, 0);
+                let ic = crate::ui::draw::WeatherIcon::new(22, false);
+                ic.set_kind(kind);
+                line.pack_start(&ic.area, false, false, 0);
+                let p = label(pop.trim(), Some("pop"));
+                p.set_size_request(34, -1);
+                line.pack_start(&p, false, false, 0);
+                line.pack_end(&label(hi, Some("subtitle")), false, false, 0);
+                line.pack_end(&label(lo, Some("dim")), false, false, 0);
+                add(line.upcast_ref());
+            }
+        });
+    }
+}
+
+/// Desarrollo: agentes y lista de tareas en curso.
+pub fn dev(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("agents", Box::new(AgentsView::new(cmd))), ("tasks", Box::new(TasksView::new(cmd)))]
+}
+
+use crate::services::agents::{self as ag, AgentsData};
+
+struct AgentsView {
+    frame: Frame,
+    cmd: OnCmd,
+    run: Label,
+    usage: List<(Vec<(String, String, String)>, bool)>,
+    quota: List<Vec<(String, Option<String>, Option<f64>, bool)>>,
+    foot: Label,
+}
+
+impl AgentsView {
+    fn new(cmd: &OnCmd) -> Self {
+        let refresh = icon_button("view-refresh-symbolic", "Refrescar consumo", cmd, Cmd::AgentsRefresh);
+        let frame = Frame::new(cmd, "Agentes", "home", Some(refresh.upcast_ref()));
+        let run = label("", Some("small"));
+        run.set_line_wrap(true);
+        frame.add(&run);
+        let body = vbox(8);
+        body.pack_start(&label("CONSUMO", Some("section")), false, false, 0);
+        let usage = List::new(2);
+        body.pack_start(&usage.area, false, false, 0);
+        body.pack_start(&label("CUOTA", Some("section")), false, false, 0);
+        let quota = List::new(6);
+        body.pack_start(&quota.area, false, false, 0);
+        frame.add(&scroller(&body, 420));
+        let foot = label("", Some("dim small"));
+        foot.set_line_wrap(true);
+        frame.add(&foot);
+        Self { frame, cmd: cmd.clone(), run, usage, quota, foot }
+    }
+}
+
+const AG_TOOLS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode")];
+
+fn no_quota(key: &str) -> &'static str {
+    match key {
+        "claude" => "inicia sesión con «claude» en una terminal",
+        "codex" => "inicia sesión con «codex»",
+        _ => "su proveedor no informa la cuota (solo OpenRouter)",
+    }
+}
+
+fn usage_of<'a>(d: &'a AgentsData, key: &str) -> Option<&'a ag::Usage> {
+    match key {
+        "claude" => d.claude.as_ref(),
+        "codex" => d.codex.as_ref(),
+        _ => None,
+    }
+}
+
+impl View for AgentsView {
+    frame!();
+
+    fn enter(&self) {
+        send(&self.cmd, Cmd::AgentsSeen);
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let d = &c.agents;
+        let names: Vec<&str> = c.agents_running.iter().map(|k| ag::name_of(k).0).collect();
+        self.run.set_text(&if names.is_empty() {
+            "Ningún agente en marcha".to_string()
+        } else {
+            format!("En marcha: {}", names.join(", "))
+        });
+        let rows: Vec<_> = AG_TOOLS
+            .iter()
+            .filter_map(|(key, name)| {
+                let u = usage_of(d, key)?;
+                let title = format!(
+                    "{name} · hoy {} · 7 días {} · 30 días {}",
+                    ag::fmt_tokens(u.tokens),
+                    ag::fmt_tokens(u.week),
+                    ag::fmt_tokens(u.month)
+                );
+                let sub = if u.tokens > 0 { ag::usage_sub(u) } else { "Sin uso hoy".into() };
+                Some((ag::name_of(key).1.to_string(), title, sub))
+            })
+            .collect();
+        self.usage.fill((rows, d.updated.is_some()), |(rows, read), add| {
+            for (icon, title, sub) in rows {
+                add(row(icon, title, sub, None, None, None).upcast_ref());
+            }
+            if rows.is_empty() {
+                add(&empty(if *read { "No hay datos de Claude Code ni Codex" } else { "Leyendo…" }));
+            }
+        });
+        let mut lines = Vec::new();
+        for (key, name) in AG_TOOLS {
+            let lims = d.limits(key);
+            for l in lims {
+                let (title, sub, left) = ag::quota_lines(l, c.now, c.clock24);
+                lines.push((format!("{name} · {title}"), sub, left, false));
+            }
+            if lims.is_empty() && (c.agents_running.contains(&key) || usage_of(d, key).is_some()) {
+                lines.push((format!("{name}: sin dato; {}", no_quota(key)), None, None, true));
+            }
+        }
+        if let Some(t) = d.claude_as_of.filter(|t| !d.claude_limits.is_empty() && c.now - t > 3600.0) {
+            let txt = format!(
+                "Cuota de Claude leída {}: su sesión caducó; abre Claude Code para renovarla",
+                ag::ago_text(t, c.now)
+            );
+            lines.push((txt, None, None, true));
+        }
+        self.quota.fill(lines, |lines, add| {
+            for (title, sub, left, dim) in lines {
+                let b = vbox(3);
+                let t = label(title, Some(if *dim { "dim small" } else { "small" }));
+                t.set_line_wrap(true);
+                b.pack_start(&t, false, false, 0);
+                if let Some(left) = left {
+                    let bar = gtk::LevelBar::for_interval(0.0, 100.0);
+                    bar.set_value(*left);
+                    bar.add_offset_value("low", 10.0);
+                    bar.add_offset_value("high", 30.0);
+                    bar.add_offset_value("full", 100.0);
+                    b.pack_start(&bar, false, false, 0);
+                }
+                if let Some(s) = sub {
+                    b.pack_start(&label(s, Some("dim small")), false, false, 0);
+                }
+                add(b.upcast_ref());
+            }
+            if lines.is_empty() {
+                add(&empty("Sin datos de cuota"));
+            }
+        });
+        self.foot.set_text(&d.updated.map_or(String::new(), |t| {
+            format!("Actualizado {} · cuota cada 5 min con un agente en marcha, cada 30 si no", hm(t, c.clock24))
+        }));
+    }
+}
+
+/// Tareas en curso: todas las actividades, también las que no caben en burbujas.
+struct TasksView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<Vec<(String, String, String, String)>>,
+    subs: RefCell<Vec<Label>>,
+}
+
+impl TasksView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Tareas en curso", "home", None);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 360));
+        Self { frame, cmd: cmd.clone(), list, subs: RefCell::default() }
+    }
+}
+
+impl View for TasksView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let rows = task_rows(&c.tasks);
+        // la lista solo se rehace si cambia qué hay en curso; el detalle se actualiza en su sitio
+        let keys: Vec<_> = rows.iter().map(|r| (r.key.clone(), r.icon.clone(), r.title.clone(), r.page.clone())).collect();
+        let subs = &self.subs;
+        self.list.fill(keys, |keys, add| {
+            subs.borrow_mut().clear();
+            for (_, icon, title, page) in keys {
+                let cmd = self.cmd.clone();
+                // `Cmd::Go` lleva un nombre fijo: las páginas a las que llevan las actividades
+                const PAGES: [&str; 12] = [
+                    "home", "agents", "pomo", "reminders", "downloads", "timer", "bt", "record", "github",
+                    "presence", "weather", "tasks",
+                ];
+                let go = PAGES.iter().copied().find(|p| p == page).unwrap_or("home");
+                let click = Box::new(move || send(&cmd, Cmd::Go(go))) as Box<dyn Fn()>;
+                let r = row(icon, title, "", None, Some(click), None);
+                if let Some(l) = find_dim(r.upcast_ref()) {
+                    subs.borrow_mut().push(l);
+                }
+                add(r.upcast_ref());
+            }
+            if keys.is_empty() {
+                add(&empty("No hay tareas en curso"));
+            }
+        });
+        for (l, r) in self.subs.borrow().iter().zip(&rows) {
+            if l.text() != r.sub {
+                l.set_text(&r.sub);
+            }
+        }
+    }
+}
+
+/// Subtítulo de una fila de `row`: su etiqueta «dim».
+fn find_dim(w: &Widget) -> Option<Label> {
+    if let Some(l) = w.downcast_ref::<Label>() {
+        return l.style_context().has_class("dim").then(|| l.clone());
+    }
+    w.downcast_ref::<gtk::Container>()?.children().iter().find_map(find_dim)
+}
+
+/// Servidores locales y proyectos git.
+pub fn dev2(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("servers", Box::new(ServersView::new(cmd))), ("projects", Box::new(ProjectsView::new(cmd)))]
+}
+
+/// Doble clic para lo que no se deshace: el primero pide confirmación y caduca a los `secs`.
+#[derive(Clone, Default)]
+struct Confirm(Rc<RefCell<Option<(String, std::time::Instant)>>>);
+
+impl Confirm {
+    /// `true` si ya estaba pedida (segundo clic); si no, la pide.
+    fn ask(&self, key: &str, secs: u64) -> bool {
+        let mut c = self.0.borrow_mut();
+        if c.as_ref().is_some_and(|(k, t)| k == key && t.elapsed().as_secs() < secs) {
+            *c = None;
+            return true;
+        }
+        *c = Some((key.into(), std::time::Instant::now()));
+        false
+    }
+
+    fn pending(&self, secs: u64) -> Option<String> {
+        self.0.borrow().as_ref().filter(|(_, t)| t.elapsed().as_secs() < secs).map(|(k, _)| k.clone())
+    }
+
+    fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
+fn ctrl(icon: &str, tip: &str, f: impl Fn() + 'static) -> gtk::Button {
+    let b = button("ctrl", None, Some(tip));
+    b.add(&icon_image(icon, 0));
+    b.connect_clicked(move |_| f());
+    b
+}
+
+struct ServersView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(DevServers, Option<String>)>,
+    hint: Label,
+    confirm: Confirm,
+}
+
+type DevServers = (
+    Vec<crate::dev::servers::ServerItem>,
+    Vec<crate::dev::servers::DockerGroup>,
+    Vec<(usize, crate::dev::servers::Recent)>,
+);
+
+impl ServersView {
+    fn new(cmd: &OnCmd) -> Self {
+        let scan = icon_button("view-refresh-symbolic", "Escanear puertos ahora (servidores y Docker)", cmd, Cmd::ServersScan);
+        let frame = Frame::new(cmd, "Servidores locales", "home", Some(scan.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 380));
+        let hint = label("", Some("dim small"));
+        hint.set_xalign(0.5);
+        hint.set_line_wrap(true);
+        frame.add(&hint);
+        Self { frame, cmd: cmd.clone(), list, hint, confirm: Confirm::default() }
+    }
+}
+
+/// Botón que pide confirmación: el primer clic avisa en `hint`, el segundo manda `c`.
+fn confirm_button(icon: &str, tip: &str, key: String, ask: String, view: (&OnCmd, &Confirm, &Label), c: Cmd) -> gtk::Button {
+    let (cmd, confirm, hint) = (view.0.clone(), view.1.clone(), view.2.clone());
+    ctrl(icon, tip, move || {
+        if confirm.ask(&key, 6) {
+            hint.set_text("");
+            send(&cmd, c.clone());
+        } else {
+            hint.set_text(&ask);
+        }
+    })
+}
+
+impl View for ServersView {
+    frame!();
+
+    fn leave(&self) {
+        self.confirm.clear();
+    }
+
+    fn waiting(&self) -> bool {
+        self.confirm.pending(6).is_some()
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let d = &c.dev;
+        if self.confirm.pending(6).is_none() {
+            self.hint.set_text(&d.hint);
+        }
+        let data = ((d.servers.clone(), d.docker.clone(), d.stopped.clone()), None);
+        let v = (&self.cmd, &self.confirm, &self.hint);
+        let h24 = c.clock24;
+        self.list.fill(data, |((rows, docker, stopped), _), add| {
+            let running = rows.len() + docker.len();
+            if running > 0 && !stopped.is_empty() {
+                add(label(&format!("CORRIENDO · {running}"), Some("section")).upcast_ref());
+            }
+            for s in rows {
+                let mut sub = crate::dev::servers::server_sub(s);
+                if let Some(t) = s.started {
+                    sub.push_str(&format!(" · desde las {}", hm(t, h24)));
+                }
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(s.url.clone())), false, false, 0);
+                if s.mine {
+                    if let Some(l) = &s.launch {
+                        let tip = format!("Reiniciar: detener y volver a lanzar {}", l.join(" "));
+                        let ask = format!("Vuelve a pulsar ↻ para reiniciar el servidor del puerto {}", s.port);
+                        let b = confirm_button("view-refresh-symbolic", &tip, format!("restart:{}", s.port), ask, v, Cmd::ServerRestart(s.port));
+                        extra.pack_start(&b, false, false, 0);
+                    }
+                    let ask = format!("Vuelve a pulsar ■ para detener el servidor del puerto {}", s.port);
+                    let tip = "Detener (pide confirmación); la isla recuerda el comando";
+                    let b = confirm_button("process-stop-symbolic", tip, format!("stop:{}", s.port), ask, v, Cmd::ServerStop(s.port));
+                    extra.pack_start(&b, false, false, 0);
+                }
+                let accent = s.mine.then_some("green");
+                let r = row("network-server-symbolic", &s.name, &sub, accent, None, Some(extra.upcast_ref()));
+                if let Some(l) = &s.launch {
+                    r.set_tooltip_text(Some(&format!("{}\nen {}", l.join(" "), s.cwd)));
+                }
+                add(r.upcast_ref());
+            }
+            for g in docker {
+                let n = g.containers.len();
+                let what = if n <= 3 { g.services.join(", ") } else { format!("{n} contenedores") };
+                let port = g.port.map(|p| format!(":{p}")).unwrap_or_default();
+                let sub: Vec<&str> = [port.as_str(), g.kind.as_str(), what.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                if let Some(u) = &g.url {
+                    extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(u.clone())), false, false, 0);
+                }
+                let ask = format!("Vuelve a pulsar ↻ para reiniciar {} (docker restart)", g.name);
+                let b = confirm_button("view-refresh-symbolic", "Reiniciar (docker restart)", format!("drestart:{}", g.key), ask, v, Cmd::DockerRestart(g.key.clone()));
+                extra.pack_start(&b, false, false, 0);
+                let ask = format!("Vuelve a pulsar ■ para detener {} (docker stop)", g.name);
+                let tip = "Detener (docker stop); la isla lo recuerda para volver a arrancarlo";
+                let b = confirm_button("process-stop-symbolic", tip, format!("dstop:{}", g.key), ask, v, Cmd::DockerStop(g.key.clone()));
+                extra.pack_start(&b, false, false, 0);
+                let r = row("application-x-addon-symbolic", &g.name, &sub.join(" · "), Some("green"), None, Some(extra.upcast_ref()));
+                r.set_tooltip_text(Some(&format!("Contenedores: {}", g.containers.join(", "))));
+                add(r.upcast_ref());
+            }
+            if running == 0 {
+                add(&empty("No hay servidores de desarrollo corriendo"));
+            }
+            if !stopped.is_empty() {
+                add(label(&format!("DETENIDOS · {}", stopped.len()), Some("section")).upcast_ref());
+            }
+            for (i, r) in stopped {
+                let cwd = r.cwd.clone().unwrap_or_default();
+                let folder = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(&cwd).to_string();
+                let port = r.port.map(|p| format!(":{p}")).unwrap_or_default();
+                let n = r.docker.len();
+                let what = if n > 0 { format!("{n} contenedor{}", if n == 1 { "" } else { "es" }) } else { folder.clone() };
+                let sub: Vec<&str> = [port.as_str(), what.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                let tip = if n > 0 { "Arrancar (docker start)".to_string() } else { format!("Relanzar {}", r.argv.join(" ")) };
+                extra.pack_start(&icon_button("media-playback-start-symbolic", &tip, v.0, Cmd::Relaunch(*i)), false, false, 0);
+                extra.pack_start(&icon_button("window-close-symbolic", "Olvidar", v.0, Cmd::Forget(*i)), false, false, 0);
+                let name = if r.name.is_empty() { &folder } else { &r.name };
+                let icon = if n > 0 { "application-x-addon-symbolic" } else { "network-server-symbolic" };
+                let w = row(icon, name, &sub.join(" · "), None, None, Some(extra.upcast_ref()));
+                w.set_tooltip_text(Some(&if n > 0 { format!("docker start {}", r.docker.join(" ")) } else { format!("{}\nen {cwd}", r.argv.join(" ")) }));
+                add(w.upcast_ref());
+            }
+        });
+    }
+}
+
+struct ProjectsView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(crate::pages::data::DevInfo, Option<String>)>,
+    msg: Label,
+    entry: gtk::Entry,
+    confirm: Confirm,
+}
+
+const PJ_HINT: &str = "Puedes agregar un repo o una carpeta que contenga varios";
+
+impl ProjectsView {
+    fn new(cmd: &OnCmd) -> Self {
+        let refresh = icon_button("view-refresh-symbolic", "Actualizar (incluye git fetch)", cmd, Cmd::GitRefresh);
+        let frame = Frame::new(cmd, "Proyectos", "home", Some(refresh.upcast_ref()));
+        let body = vbox(2);
+        let list = List::new(2);
+        body.pack_start(&list.area, false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 6);
+        line.set_margin_top(4);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Agregar carpeta, p. ej. ~/proyectos"));
+        line.pack_start(&entry, true, true, 0);
+        let choose = button("ctrl", None, Some("Elegir carpeta…"));
+        choose.add(&icon_image("folder-open-symbolic", 0));
+        line.pack_start(&choose, false, false, 0);
+        let add = button("chip", Some("Agregar"), None);
+        line.pack_start(&add, false, false, 0);
+        body.pack_start(&line, false, false, 0);
+        let msg = label(PJ_HINT, Some("dim small"));
+        msg.set_line_wrap(true);
+        body.pack_start(&msg, false, false, 0);
+        frame.add(&scroller(&body, 470));
+        let submit = {
+            let c = cmd.clone();
+            move |e: &gtk::Entry| {
+                let t = e.text().trim().to_string();
+                e.set_text("");
+                send(&c, Cmd::GitAddFolder(t));
+            }
+        };
+        let s = submit.clone();
+        entry.connect_activate(move |e| s(e));
+        let e = entry.clone();
+        add.connect_clicked(move |_| submit(&e));
+        let c = cmd.clone();
+        choose.connect_clicked(move |b| {
+            let win = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+            let dlg = gtk::FileChooserNative::new(
+                Some("Carpeta a vigilar"),
+                win.as_ref(),
+                gtk::FileChooserAction::SelectFolder,
+                Some("Vigilar"),
+                Some("Cancelar"),
+            );
+            if dlg.run() == gtk::ResponseType::Accept {
+                if let Some(p) = dlg.filename() {
+                    send(&c, Cmd::GitAddFolder(p.display().to_string()));
+                }
+            }
+            dlg.destroy();
+        });
+        Self { frame, cmd: cmd.clone(), list, msg, entry, confirm: Confirm::default() }
+    }
+}
+
+impl View for ProjectsView {
+    frame!();
+
+    fn leave(&self) {
+        self.confirm.clear();
+        self.entry.set_text("");
+    }
+
+    fn waiting(&self) -> bool {
+        self.confirm.pending(8).is_some()
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let d = &c.dev;
+        let pending = self.confirm.pending(8);
+        match &d.git_msg {
+            _ if pending.is_some() => {}
+            Some((t, a)) => {
+                self.msg.set_text(t);
+                set_accent(&self.msg, Some(a));
+            }
+            None => self.msg.set_text(PJ_HINT),
+        }
+        let (cmd, confirm, msg, now) = (self.cmd.clone(), self.confirm.clone(), self.msg.clone(), c.now);
+        // pide confirmación: el primer clic cambia el botón por «¿Seguro?»
+        let danger = move |key: String, icon: &str, tip: &str, ask: String, c: Cmd, pending: &Option<String>| -> gtk::Button {
+            let (cmd, confirm, msg, k) = (cmd.clone(), confirm.clone(), msg.clone(), key.clone());
+            let b = if pending.as_deref() == Some(key.as_str()) {
+                let b = button("chip danger", Some("¿Seguro?"), Some(tip));
+                set_class(&b, "confirm", true);
+                b
+            } else {
+                let b = button("ctrl", None, Some(tip));
+                b.add(&icon_image(icon, 0));
+                b
+            };
+            b.connect_clicked(move |_| {
+                if confirm.ask(&k, 8) {
+                    send(&cmd, c.clone());
+                } else {
+                    msg.set_text(&ask);
+                    set_accent(&msg, Some("orange")); // el próximo repintado cambia el botón por «¿Seguro?»
+                }
+            });
+            b
+        };
+        let open = self.cmd.clone();
+        self.list.fill((d.clone(), pending), |(d, pending), add| {
+            if !d.repos.is_empty() {
+                let dirty = d.repos.iter().filter(|s| s.error.is_none() && crate::dev::gitwatch::summary(s) != "al día").count();
+                let extra = if dirty > 0 { format!(" · {dirty} con pendientes") } else { String::new() };
+                add(label(&format!("REPOS · {}{extra}", d.repos.len()), Some("section")).upcast_ref());
+            }
+            for s in &d.repos {
+                let ask = format!("¿Desconectar {}? La isla dejará de vigilarlo. Pulsa «¿Seguro?»", s.name);
+                let rm = danger(format!("repo:{}", s.path), "window-close-symbolic", "Desconectar de la isla", ask, Cmd::GitDisconnect(s.path.clone()), pending);
+                if let Some(err) = &s.error {
+                    add(row("dialog-warning-symbolic", &s.name, err, Some("red"), None, Some(rm.upcast_ref())).upcast_ref());
+                    continue;
+                }
+                let text = crate::dev::gitwatch::summary(s);
+                let accent = if s.conflicts > 0 {
+                    Some("red")
+                } else if s.behind > 0 {
+                    Some("blue")
+                } else if s.staged + s.modified + s.untracked > 0 || s.ahead > 0 {
+                    Some("orange")
+                } else {
+                    None
+                };
+                let mut sub = format!("{} · {text}", s.branch.as_deref().unwrap_or("?"));
+                if let Some(t) = s.last_ts {
+                    sub.push_str(&format!(" · último commit {}", ago_long(t as f64, now)));
+                }
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                let syncing = d.syncing.iter().find(|(p, _)| *p == s.path).map(|(_, op)| *op);
+                if let Some(op) = syncing {
+                    extra.pack_start(&label(if op == "pull" { "Bajando…" } else { "Subiendo…" }, Some("dim small")), false, false, 0);
+                } else if s.upstream.is_some() {
+                    if s.behind > 0 {
+                        extra.pack_start(&icon_button("go-down-symbolic", "Bajar (git pull --ff-only)", &open, Cmd::GitSync(s.path.clone(), "pull")), false, false, 0);
+                    }
+                    if s.ahead > 0 {
+                        extra.pack_start(&icon_button("go-up-symbolic", "Subir (git push)", &open, Cmd::GitSync(s.path.clone(), "push")), false, false, 0);
+                    }
+                }
+                extra.pack_start(&icon_button("folder-open-symbolic", "Abrir carpeta", &open, Cmd::OpenFolder(s.path.clone())), false, false, 0);
+                extra.pack_start(&rm, false, false, 0);
+                let (c2, p) = (open.clone(), s.path.clone());
+                let click = Box::new(move || send(&c2, Cmd::OpenEditor(p.clone()))) as Box<dyn Fn()>;
+                let icon = if text == "al día" { "emblem-ok-symbolic" } else { "document-edit-symbolic" };
+                add(row(icon, &s.name, &sub, accent, Some(click), Some(extra.upcast_ref())).upcast_ref());
+            }
+            if d.repos.is_empty() {
+                add(&empty(if d.git_updated.is_some() { "No hay repos en las carpetas vigiladas" } else { "Buscando repos…" }));
+            }
+            let head = label("CARPETAS VIGILADAS", Some("section"));
+            head.set_margin_top(8);
+            add(head.upcast_ref());
+            for (f, n) in &d.folders {
+                let ask = format!("¿Dejar de vigilar {f}? Pulsa «¿Seguro?» (no se borra nada del disco)");
+                let rm = danger(format!("folder:{f}"), "list-remove-symbolic", "Dejar de vigilar", ask, Cmd::GitRemoveFolder(f.clone()), pending);
+                let sub = format!("{n} repo{}", if *n == 1 { "" } else { "s" });
+                add(row("folder-symbolic", f, &sub, None, None, Some(rm.upcast_ref())).upcast_ref());
+            }
+            if !d.ignored.is_empty() {
+                let head = label(&format!("DESCONECTADOS · {}", d.ignored.len()), Some("section"));
+                head.set_margin_top(8);
+                add(head.upcast_ref());
+            }
+            for p in &d.ignored {
+                let back = cmd_button("chip", "Volver a conectar", &open, Cmd::GitReconnect(p.clone()));
+                let name = p.rsplit('/').next().unwrap_or(p);
+                let sub = format!("{} · la isla no lo vigila", crate::dev::gitwatch::short(p));
+                add(row("action-unavailable-symbolic", name, &sub, None, None, Some(back.upcast_ref())).upcast_ref());
+            }
+        });
+    }
+}
+
+/// GitHub: PR, bandeja, despliegues y cuentas.
+pub fn dev3(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("github", Box::new(GitHubView::new(cmd)))]
+}
+
+struct GitHubView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(crate::pages::data::GhInfo, Option<String>)>,
+    msg: Label,
+    confirm: Confirm,
+}
+
+impl GitHubView {
+    fn new(cmd: &OnCmd) -> Self {
+        let refresh = icon_button("view-refresh-symbolic", "Actualizar ahora", cmd, Cmd::GhRefresh);
+        let frame = Frame::new(cmd, "GitHub", "home", Some(refresh.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 470));
+        let msg = label("", Some("dim small"));
+        msg.set_line_wrap(true);
+        frame.add(&msg);
+        Self { frame, cmd: cmd.clone(), list, msg, confirm: Confirm::default() }
+    }
+}
+
+impl View for GitHubView {
+    frame!();
+
+    fn leave(&self) {
+        self.confirm.clear();
+    }
+
+    fn waiting(&self) -> bool {
+        self.confirm.pending(8).is_some()
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let g = &c.dev.gh;
+        let pending = self.confirm.pending(8);
+        match &g.msg {
+            _ if pending.is_some() => {}
+            Some((t, a)) => {
+                self.msg.set_text(t);
+                set_accent(&self.msg, Some(a));
+            }
+            None => self.msg.set_text(""),
+        }
+        let (cmd, confirm, msg, now) = (self.cmd.clone(), self.confirm.clone(), self.msg.clone(), c.now as i64);
+        // acción de PR con doble clic: el primero cambia el botón por «¿Seguro?»
+        let act = move |p: &crate::dev::github::Pr, action: &'static str, icon: &str, tip: &str, pending: &Option<String>| {
+            let key = format!("{action}:{}", p.url);
+            let b = if pending.as_deref() == Some(key.as_str()) {
+                button("chip danger", Some("¿Seguro?"), Some(tip))
+            } else {
+                let b = button("ctrl", None, Some(tip));
+                b.add(&icon_image(icon, 0));
+                b
+            };
+            let (cmd, confirm, msg, tip) = (cmd.clone(), confirm.clone(), msg.clone(), tip.to_string());
+            let (repo, num) = (p.repo.clone(), p.num);
+            b.connect_clicked(move |_| {
+                if confirm.ask(&key, 8) {
+                    send(&cmd, Cmd::PrAction(repo.clone(), num, action));
+                } else {
+                    msg.set_text(&format!("{tip} {repo}#{num}: pulsa «¿Seguro?»"));
+                    set_accent(&msg, Some("orange"));
+                }
+            });
+            b
+        };
+        let open = self.cmd.clone();
+        self.list.fill((g.clone(), pending), |(g, pending), add| {
+            let note = match g.state {
+                "nogh" => Some("Instala la herramienta gh para ver tus PR"),
+                "noauth" => Some("Inicia sesión en una terminal: gh auth login"),
+                "error" => Some("No se pudo consultar GitHub (¿sin conexión?)"),
+                "loading" if g.updated.is_none() => Some("Consultando GitHub…"),
+                _ => None,
+            };
+            if let Some(n) = note {
+                add(&empty(n));
+                return;
+            }
+            if g.accounts.len() > 1 {
+                let line = gtk::Box::new(Orientation::Horizontal, 4);
+                for a in &g.accounts {
+                    let b = cmd_button("chip", &format!("@{a}"), &open, Cmd::GhSwitch(a.clone()));
+                    set_class(&b, "on", g.login.as_deref() == Some(a.as_str()));
+                    line.pack_start(&b, false, false, 0);
+                }
+                add(line.upcast_ref());
+            } else if let Some(l) = &g.login {
+                add(label(&format!("Cuenta: @{l}"), Some("dim small")).upcast_ref());
+            }
+            let pr_row = |p: &crate::dev::github::Pr, mine: bool, extra: Option<gtk::Box>| {
+                let (sub, accent) = crate::dev::github::describe(p, mine, now);
+                let (c2, url) = (open.clone(), p.url.clone());
+                let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
+                let w = row("emblem-shared-symbolic", &p.title, &sub, accent, Some(click), extra.as_ref().map(|e| e.upcast_ref()));
+                w
+            };
+            let section = |text: String, add: &dyn Fn(&gtk::Widget)| {
+                let h = label(&text, Some("section"));
+                h.set_margin_top(6);
+                add(h.upcast_ref());
+            };
+            let busy = |p: &crate::dev::github::Pr| g.busy.contains(&p.url);
+            if !g.review.is_empty() {
+                section(format!("TE PIDEN REVISIÓN · {}", g.review.len()), add);
+            }
+            for p in &g.review {
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                if !busy(p) {
+                    extra.pack_start(&act(p, "approve", "emblem-ok-symbolic", "Aprobar", pending), false, false, 0);
+                }
+                add(pr_row(p, false, Some(extra)).upcast_ref());
+            }
+            if !g.mine.is_empty() {
+                section(format!("TUS PR · {}", g.mine.len()), add);
+            }
+            for p in &g.mine {
+                let extra = gtk::Box::new(Orientation::Horizontal, 2);
+                if !busy(p) {
+                    if p.review.as_deref() == Some("APPROVED") && !p.draft {
+                        extra.pack_start(&act(p, "merge", "object-merge-symbolic", "Fusionar", pending), false, false, 0);
+                    }
+                    extra.pack_start(&act(p, "close", "window-close-symbolic", "Cerrar", pending), false, false, 0);
+                }
+                add(pr_row(p, true, Some(extra)).upcast_ref());
+            }
+            if !g.theirs.is_empty() {
+                section(format!("EN TUS REPOS · {}", g.theirs.len()), add);
+            }
+            for p in &g.theirs {
+                add(pr_row(p, false, None).upcast_ref());
+            }
+            if g.review.is_empty() && g.mine.is_empty() && g.theirs.is_empty() {
+                add(&empty("No hay PR abiertas para ti"));
+            }
+            if !g.active.is_empty() || !g.recent.is_empty() {
+                section("DESPLIEGUES".into(), add);
+            }
+            for d in g.active.iter().chain(g.recent.iter()) {
+                let (icon, accent) = match d.state.as_str() {
+                    "SUCCESS" => ("emblem-ok-symbolic", Some("green")),
+                    "FAILURE" | "ERROR" => ("dialog-error-symbolic", Some("red")),
+                    "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING" => ("emblem-synchronizing-symbolic", Some("orange")),
+                    _ => ("emblem-default-symbolic", None),
+                };
+                let state = match d.state.as_str() {
+                    "SUCCESS" => "listo",
+                    "FAILURE" | "ERROR" => "falló",
+                    "INACTIVE" => "reemplazado",
+                    _ if crate::dev::deploys::stuck(d, now) => "sin noticias",
+                    _ => "en curso",
+                };
+                let sub = format!("{} · {state} · {}", d.env, crate::dev::fmt::ago_long(d.changed as i64, now));
+                let (c2, url) = (open.clone(), d.url.clone());
+                let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
+                let w = row(icon, &d.name, &sub, accent, Some(click), None);
+                if !d.commit.is_empty() {
+                    w.set_tooltip_text(Some(&d.commit));
+                }
+                add(w.upcast_ref());
+            }
+            if !g.merged.is_empty() {
+                section("FUSIONADAS ESTA SEMANA".into(), add);
+            }
+            for p in g.merged.iter().take(5) {
+                add(pr_row(p, true, None).upcast_ref());
+            }
+            if !g.inbox.is_empty() {
+                section(format!("BANDEJA · {}", g.inbox.len()), add);
+            }
+            for i in g.inbox.iter().take(10) {
+                let sub = [i.repo.as_str(), i.kind.as_str(), i.reason.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                let (c2, url) = (open.clone(), i.url.clone());
+                let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
+                add(row("mail-unread-symbolic", &i.title, &sub, None, Some(click), None).upcast_ref());
+            }
+        });
+    }
+}
+
+/// Teams y correo, a partir de sus notificaciones.
+pub fn dev4(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("ms", Box::new(MsView::new(cmd)))]
+}
+
+struct MsView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(Vec<crate::pages::data::NotifRow>, bool)>,
+}
+
+impl MsView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Teams y correo", "home", None);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 400));
+        let foot = gtk::Box::new(Orientation::Horizontal, 6);
+        foot.set_halign(gtk::Align::End);
+        foot.pack_start(&cmd_button("chip", "Abrir Teams", cmd, Cmd::OpenTeams), false, false, 0);
+        let outlook = crate::dev::microsoft::OUTLOOK_URL.to_string();
+        foot.pack_start(&cmd_button("chip", "Abrir Outlook", cmd, Cmd::OpenWeb(outlook)), false, false, 0);
+        frame.add(&foot);
+        Self { frame, cmd: cmd.clone(), list }
+    }
+}
+
+impl View for MsView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let rows: Vec<_> = c.notifs.iter().filter(|n| n.ms.is_some()).cloned().collect();
+        let (cmd, now, h24) = (self.cmd.clone(), c.now, c.clock24);
+        self.list.fill((rows, h24), |(rows, h24), add| {
+            for (kind, title, none) in [
+                ("teams", "TEAMS", "Sin mensajes. Aparecen aquí cuando Teams (abierto) te envía una notificación."),
+                ("outlook", "CORREO · OUTLOOK", "Sin correos. Aparecen aquí cuando Outlook web (abierto en Chrome) avisa de un correo nuevo."),
+            ] {
+                let items: Vec<_> = rows.iter().filter(|n| n.ms.as_deref() == Some(kind)).take(8).collect();
+                let head = label(&format!("{title} · {}", items.len()), Some("section"));
+                head.set_margin_top(if kind == "teams" { 0 } else { 8 });
+                add(head.upcast_ref());
+                for n in &items {
+                    let sub = if n.body.is_empty() { ago(n.time, now, *h24) } else { format!("{} · {}", n.body.replace('\n', " "), ago(n.time, now, *h24)) };
+                    let go = if kind == "teams" { Cmd::OpenTeams } else { Cmd::OpenWeb(crate::dev::microsoft::OUTLOOK_URL.into()) };
+                    let c2 = cmd.clone();
+                    let click = Box::new(move || send(&c2, go.clone())) as Box<dyn Fn()>;
+                    let title = if n.summary.is_empty() { &n.app } else { &n.summary };
+                    add(row(&n.icon, title, &sub, None, Some(click), None).upcast_ref());
+                }
+                if items.is_empty() {
+                    add(&empty(none));
+                }
+            }
+        });
+    }
+}
+
+/// Presencia: estado del sensor, pausa, minutos y rostro registrado.
+pub fn presence(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("presence", Box::new(PresenceView::new(cmd)))]
+}
+
+struct PresenceView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(crate::services::presence_rt::PresenceSnap, crate::config::Presence, bool, Option<String>)>,
+    confirm: Confirm,
+}
+
+impl PresenceView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Presencia", "home", None);
+        let list = List::new(4);
+        frame.add(&scroller(&list.area, 470));
+        Self { frame, cmd: cmd.clone(), list, confirm: Confirm::default() }
+    }
+}
+
+impl View for PresenceView {
+    frame!();
+
+    fn leave(&self) {
+        self.confirm.clear();
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let on = c.features.iter().any(|(k, v)| *k == "presence" && *v);
+        let data = (c.presence.clone(), c.presence_conf.clone(), on, self.confirm.pending(8));
+        let (cmd, confirm, now) = (self.cmd.clone(), self.confirm.clone(), c.now);
+        self.list.fill(data, |(p, conf, on, pending), add| {
+            use crate::identity::presence as pr;
+            let accent = match p.state {
+                "present" => Some("green"),
+                "warning" | "no_cv" | "other" => Some("orange"),
+                "locked" | "lock_failed" => Some("red"),
+                "paused" | "confirm" => Some("blue"),
+                _ => None,
+            };
+            let mut sub = String::new();
+            if let Some(l) = p.left {
+                sub = format!("Bloqueo en {} s si no vuelves", l);
+            }
+            if !*on {
+                sub = "Apagada: enciéndela en Más → Presencia (cámara)".into();
+            } else if p.state == pr::STATE_NO_CV {
+                sub = "Falta OpenCV: sudo apt install python3-opencv opencv-data".into();
+            } else if let Some(e) = &p.error {
+                sub = e.clone();
+            } else if p.state == pr::STATE_PAUSED && conf.paused_until > now {
+                sub = format!("Hasta las {}", hm(conf.paused_until, true));
+            }
+            let title = if *on { pr::presence_label(p.state) } else { "Apagada" };
+            add(row("camera-web-symbolic", title, &sub, accent, None, None).upcast_ref());
+            if let Some((w, h, rgb)) = &p.thumb {
+                let pix = gtk::gdk_pixbuf::Pixbuf::from_bytes(&gtk::glib::Bytes::from(rgb), gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, *w, *h, w * 3);
+                let img = gtk::Image::from_pixbuf(Some(&pix));
+                add(img.upcast_ref());
+                let line = gtk::Box::new(Orientation::Horizontal, 6);
+                line.set_halign(gtk::Align::Center);
+                line.pack_start(&label("¿Eras tú?", None), false, false, 0);
+                line.pack_start(&cmd_button("chip", "Sí", &cmd, Cmd::PresenceAnswer(true)), false, false, 0);
+                line.pack_start(&cmd_button("chip", "No", &cmd, Cmd::PresenceAnswer(false)), false, false, 0);
+                add(line.upcast_ref());
+            }
+            if !*on {
+                return;
+            }
+            let head = label("PAUSA", Some("section"));
+            head.set_margin_top(6);
+            add(head.upcast_ref());
+            let line = gtk::Box::new(Orientation::Horizontal, 4);
+            if conf.paused_until > now {
+                line.pack_start(&cmd_button("chip", "Reanudar", &cmd, Cmd::PresencePause(0)), false, false, 0);
+            } else {
+                for (t, s) in [("30 min", 1800), ("1 h", 3600), ("Hasta mañana", -1)] {
+                    line.pack_start(&cmd_button("chip", t, &cmd, Cmd::PresencePause(s)), false, false, 0);
+                }
+            }
+            add(line.upcast_ref());
+            let head = label("BLOQUEAR TRAS", Some("section"));
+            head.set_margin_top(6);
+            add(head.upcast_ref());
+            let line = gtk::Box::new(Orientation::Horizontal, 4);
+            for m in [3u32, 5, 10, 15] {
+                let b = cmd_button("chip", &format!("{m} min"), &cmd, Cmd::PresenceMinutes(m));
+                set_class(&b, "on", conf.minutes == m);
+                line.pack_start(&b, false, false, 0);
+            }
+            add(line.upcast_ref());
+            let head = label("HORARIO · SOLO VIGILA ESTOS DÍAS Y HORAS", Some("section"));
+            head.set_margin_top(6);
+            add(head.upcast_ref());
+            let line = gtk::Box::new(Orientation::Horizontal, 3);
+            for (i, d) in "LMXJVSD".chars().enumerate() {
+                let b = cmd_button("chip", &d.to_string(), &cmd, Cmd::PresenceDay(i as u8));
+                set_class(&b, "on", conf.days.contains(&(i as u8)));
+                line.pack_start(&b, false, false, 0);
+            }
+            add(line.upcast_ref());
+            for (start, text, value) in [(true, "Desde", &conf.start), (false, "Hasta", &conf.end)] {
+                let line = gtk::Box::new(Orientation::Horizontal, 4);
+                let l = label(&format!("{text} {value}"), None);
+                l.set_width_chars(12);
+                l.set_xalign(0.0);
+                line.pack_start(&l, false, false, 0);
+                for (t, d) in [("−1 h", -60), ("−30", -30), ("+30", 30), ("+1 h", 60)] {
+                    line.pack_start(&cmd_button("chip", t, &cmd, Cmd::PresenceTime(start, d)), false, false, 0);
+                }
+                add(line.upcast_ref());
+            }
+            let head = label("TU ROSTRO", Some("section"));
+            head.set_margin_top(6);
+            add(head.upcast_ref());
+            let text = match (p.enrolled, conf.identity) {
+                (true, true) => "Rostro registrado: solo tú cuentas como presente",
+                (true, false) => "Reconocimiento apagado: cualquier cara cuenta como presente · tu rostro sigue guardado",
+                _ => "Sin rostro registrado: cualquier cara cuenta como presente",
+            };
+            add(label(text, Some("dim small")).upcast_ref());
+            if p.enrolled {
+                let t = if conf.identity { "Apagar reconocimiento" } else { "Encender reconocimiento" };
+                let tip = "Sigue vigilando; solo deja de comprobar que eres tú (no borra tu rostro)";
+                let b = cmd_button("chip", t, &cmd, Cmd::PresenceIdentity(!conf.identity));
+                b.set_tooltip_text(Some(tip));
+                add(b.upcast_ref());
+            }
+            let line = gtk::Box::new(Orientation::Horizontal, 4);
+            if p.enrolling {
+                line.pack_start(&label("Mirando…", Some("dim small")), false, false, 0);
+            } else {
+                let t = if p.enrolled { "Añadir muestra" } else { "Registrar mi rostro" };
+                line.pack_start(&cmd_button("chip", t, &cmd, Cmd::PresenceEnroll), false, false, 0);
+                if p.enrolled {
+                    let key = "clear".to_string();
+                    let b = if pending.as_deref() == Some("clear") {
+                        button("chip danger", Some("¿Seguro?"), Some("Borra tu rostro guardado"))
+                    } else {
+                        button("chip", Some("Borrar rostro"), Some("Borra tu rostro guardado"))
+                    };
+                    let (cmd, confirm) = (cmd.clone(), confirm.clone());
+                    b.connect_clicked(move |_| {
+                        if confirm.ask(&key, 8) {
+                            send(&cmd, Cmd::PresenceClear);
+                        }
+                    });
+                    line.pack_start(&b, false, false, 0);
+                }
+            }
+            add(line.upcast_ref());
+            if let Some(r) = &p.result {
+                add(label(r, Some("dim small")).upcast_ref());
+            }
+            add(label("El reconocimiento corre en un proceso aparte; la foto nunca se guarda.", Some("dim small")).upcast_ref());
+        });
+    }
+}
+
+/// Avisos del escritorio y de la isla.
+pub fn notifs(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("notifs", Box::new(NotifsView::new(cmd)))]
+}
+
+struct NotifsView {
+    frame: Frame,
+    cmd: OnCmd,
+    list: List<(Vec<crate::pages::data::NotifRow>, bool)>,
+}
+
+impl NotifsView {
+    fn new(cmd: &OnCmd) -> Self {
+        let clear = cmd_button("chip danger", "Borrar", cmd, Cmd::NotifsClear);
+        let frame = Frame::new(cmd, "Notificaciones", "home", Some(clear.upcast_ref()));
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 330));
+        let foot = gtk::Box::new(Orientation::Horizontal, 6);
+        foot.set_halign(gtk::Align::End);
+        foot.pack_start(&cmd_button("chip", "No molestar", cmd, Cmd::Quick("dnd")), false, false, 0);
+        frame.add(&foot);
+        Self { frame, cmd: cmd.clone(), list }
+    }
+}
+
+impl View for NotifsView {
+    frame!();
+
+    fn enter(&self) {
+        send(&self.cmd, Cmd::NotifsSeen);
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        let (cmd, now) = (self.cmd.clone(), c.now);
+        self.list.fill((c.notifs.clone(), c.clock24), |(rows, h24), add| {
+            for (i, n) in rows.iter().enumerate() {
+                let title = if n.summary.is_empty() { &n.app } else { &n.summary };
+                let mut sub = format!("{} · {}", n.app, ago(n.time, now, *h24));
+                if !n.body.is_empty() {
+                    sub.push_str(&format!(" — {}", n.body.replace('\n', " ")));
+                }
+                let rm = icon_button("window-close-symbolic", "Quitar", &cmd, Cmd::NotifRemove(i));
+                let c2 = cmd.clone();
+                let click = Box::new(move || send(&c2, Cmd::NotifOpen(i))) as Box<dyn Fn()>;
+                add(row(&n.icon, title, &sub, None, Some(click), Some(rm.upcast_ref())).upcast_ref());
+            }
+            if rows.is_empty() {
+                add(&empty("No hay notificaciones"));
+            }
+        });
+    }
+}
+
+/// Grabación en marcha (wf-recorder): tiempo y botón para detener.
+pub fn record(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
+    vec![("record", Box::new(RecordView::new(cmd)))]
+}
+
+struct RecordView {
+    frame: Frame,
+    time: Label,
+    stop: gtk::Button,
+}
+
+impl RecordView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Grabación", "home", None);
+        let time = label("", Some("big"));
+        time.set_xalign(0.5);
+        frame.add(&time);
+        let stop = cmd_button("chip danger", "Detener y guardar", cmd, Cmd::Record(false));
+        stop.set_halign(gtk::Align::Center);
+        frame.add(&stop);
+        Self { frame, time, stop }
+    }
+}
+
+impl View for RecordView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        match c.record_since {
+            Some(t) => {
+                let s = (c.now - t).max(0.0) as u64;
+                self.time.set_text(&format!("● Grabando · {:02}:{:02}", s / 60, s % 60));
+                self.stop.set_visible(true);
+            }
+            None => {
+                self.time.set_text("Sin grabación en curso");
+                self.stop.set_visible(false);
+            }
+        }
+    }
+}
