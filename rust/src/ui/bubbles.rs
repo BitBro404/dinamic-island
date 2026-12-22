@@ -151,6 +151,13 @@ pub fn activities(c: &CoreState, wall: f64, timer_left: Option<f64>) -> Vec<Acti
         a.progress = Some(1.0 - p.left / p.length.max(1.0));
         acts.push(a);
     }
+    for it in s.dev.ci.iter().filter(|i| i.state == "PENDING" && c.is_feature("ci")) {
+        let name = it.slug.rsplit('/').next().unwrap_or(&it.slug);
+        let tip = format!("{name} · {} · {} de {}", it.branch, it.done, it.total);
+        let mut a = act(&format!("ci-{}", it.slug), "CI", "emblem-synchronizing-symbolic", "orange", "github", tip);
+        a.progress = Some(it.done as f64 / it.total.max(1) as f64);
+        acts.push(a);
+    }
     let bt = s.quick.bt_devices.iter().find(|d| d.connected);
     if let Some(d) = bt.filter(|_| c.is_feature("bt_bubble")) {
         let tip = match d.battery {

@@ -209,6 +209,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "CPU, RAM y temperatura; aviso si un proceso se come la CPU, falta memoria o se calienta",
     },
     Feature {
+        key: "mem_relief",
+        title: "Liberar memoria",
+        desc: "Con la RAM al 90 % pasa a swap lo que no usan las apps en reposo. No cierra nada; volver a una puede tardar un segundo",
+    },
+    Feature {
         key: "netmon",
         title: "Red y VPN",
         desc: "Velocidad de bajada y subida, VPN activa y aviso si se cae Internet o la VPN",
@@ -247,6 +252,11 @@ pub static FEATURES: &[Feature] = &[
         key: "agent_wait",
         title: "Agente esperando",
         desc: "Burbuja y aviso cuando Claude termina o te pregunta algo (Codex: solo al terminar)",
+    },
+    Feature {
+        key: "ci",
+        title: "CI en vivo",
+        desc: "Checks de GitHub de la rama actual de tus proyectos; si falla, avisa con el paso que falló",
     },
     Feature {
         key: "long_cmd",

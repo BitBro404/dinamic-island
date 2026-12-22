@@ -64,7 +64,7 @@ Riesgo: tirón breve al volver a una app movida a swap. Debe medirse antes de ac
 - [x] 4.1 Instalar `rustc`, `cargo`, `libgtk-3-dev`, `libgtk-layer-shell-dev` (**requiere aprobación y sudo**).
 - [x] 4.2 Traer `src/`, `Cargo.*` y pruebas a una rama `rust`; compilar y ver qué pasa hoy. Puerta: si la base
       no sirve, se decide de nuevo antes de seguir.
-- [~] 4.3 Quitar la dependencia `opencv`; el binario llama al `camera_worker.py` existente por JSON.
+- [x] 4.3 Quitar la dependencia `opencv`; el binario llama al `camera_worker.py` existente por JSON (hecho con el bloque presencia).
   **Resultado de la puerta 4.2 (2026-12-20, rama `rust`, carpeta `rust/`):** compila sin OpenCV y pasan 208 pruebas,
   pero la base está incompleta: el panel solo tiene la página Inicio (reloj, fecha y batería) y en reposo se ve una
   píldora vacía. Sin conectar al programa: notificaciones, música, GitHub, git, servidores, despliegues, presencia,
@@ -75,7 +75,7 @@ Riesgo: tirón breve al volver a una app movida a swap. Debe medirse antes de ac
   **Hecho (2026-12-20):** muesca, cuatro estilos, reposo con clima real, burbujas, avisos, alarma y pestaña.
   211 pruebas pasan. El usuario la probó en pantalla y la dio por buena. Pendiente para otros bloques:
   burbuja de música (MPRIS), forma de ventana en X11 sin compositor y posponer recordatorios.
-- [~] 4.5 Panel y páginas por bloques: Inicio y medios; red y sistema; desarrollo y agentes; presencia.
+- [x] 4.5 Panel y páginas por bloques: Inicio y medios; red y sistema; desarrollo y agentes; presencia.
   **Inicio y medios (2026-12-20):** hecho y validado por el usuario en pantalla.
   218 pruebas pasan. Con un vídeo sonando: Rust entre 2,5 y 6 % de CPU, Python 7 %. Pendiente en Inicio: accesos,
   sección de desarrollo, «Más opciones» y casilla Presencia; cada uno entra con su página.
@@ -88,6 +88,7 @@ Riesgo: tirón breve al volver a una app movida a swap. Debe medirse antes de ac
   - Bloque presencia escrito: hilo propio con `PresenceService` (services/presence_rt.rs), cámara y reconocimiento en el `camera_worker` de Python (stdin/stdout, sin disco), swayidle solo con la función encendida, bloqueo y pantalla por `platform/`, página con pausa, minutos, «¿Eras tú?» con miniatura y registro/borrado de rostro. Falta OpenCV en el Python del sistema (python3-opencv + opencv-data, ya instalados). Añadidos horario editable y botón de reconocimiento (`presence.identity`). Validado por el usuario el 2026-12-21.
   - Bloque notificaciones escrito: monitor D-Bus `BecomeMonitor` sobre `Notify` (conexión propia, filtro en hilo GDBus → canal → bucle principal), tarjeta salvo «No molestar» (urgentes siempre), categoría `notif_cat` para la isla escondida, abrir la app solo si su desktop-entry coincide, página Notificaciones (abrir, quitar, borrar, marcar leídas) y botón «Avisos» con contador en Inicio. Atajo: sin imágenes del aviso (solo icono). Validado por el usuario el 2026-12-21.
   - Bloque captura escrito (services/shots.rs + window.rs): grim+slurp solo en wlroots, Spectacle en KDE (la sesión ahora es KDE Plasma/kwin_wayland; grim no funciona ahí). Recorte/Pantalla esconden la isla, guardan en Imágenes/Capturas y copian al portapapeles; Grabar usa wf-recorder (wlroots, con página Grabación y Detener) o `spectacle -R r` (KDE, Spectacle controla parar y guardar). La unidad isla-rust se lanza ahora con XDG_CURRENT_DESKTOP=KDE y DISPLAY=:0. Validado por el usuario el 2026-12-21.
+  - Últimas funciones de Python portadas (2026-12-21): «CI en vivo» (dev/ci.rs: checks de la rama actual de cada repo vigilado, una consulta GraphQL cada 25 s con algo en curso y si no cada 115 s, burbuja con progreso, aviso con el check y el paso que falló, y el aviso de CI de la PR se calla 10 min) y «Liberar memoria» (services/memrelief.rs: con la RAM al 90 % durante 15 s llama a `memory.reclaim` sobre las apps quietas, una vez cada 10 min, nada con la swap al 80 %). Con esto Rust tiene las 23 funciones de Python. Validadas por el usuario el 2026-12-21. Sin probar en vivo: un CI real en curso (ningún repo vigilado tiene checks) y una RAM al 90 %.
 - [x] 4.6 Cambio final hecho el 2026-12-21: autostart → ~/.local/bin/isla-dinamica-rust. Respaldo y cómo volver en ~/.local/share/isla-dinamica-respaldo-20261221-2131/VOLVER-A-PYTHON.txt. El paquete Python sigue instalado (camera_worker del reconocimiento facial).
 
 Aceptación: mismas páginas y avisos, ≤ 70 MB de RAM y validación visual por bloque.

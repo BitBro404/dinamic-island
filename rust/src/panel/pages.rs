@@ -27,9 +27,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 20] = [
-    "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "netmon", "downloads",
-    "reminders", "fx", "agents", "agent_wait", "servers", "git", "github", "deploys", "long_cmd", "ms", "presence",
+const READY: [&str; 22] = [
+    "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
+    "reminders", "fx", "agents", "agent_wait", "servers", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.

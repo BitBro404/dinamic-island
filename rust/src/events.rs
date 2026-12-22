@@ -666,6 +666,39 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         );
     }
 
+    /// Resultado del alivio de memoria al 90 % (services/memrelief.rs).
+    pub fn memory(&mut self, freed: u64, apps: &[String], swap_full: bool, used: f64, top: &[(String, u64)]) {
+        let size = crate::fmt::fmt_size;
+        let big: Vec<String> = top.iter().map(|(n, b)| format!("{n} {}", size(*b))).collect();
+        let big = format!("Lo que más ocupa: {}.", big.join(", "));
+        let (title, body) = if freed >= 50 << 20 {
+            (format!("Memoria liberada · {}", size(freed)), format!("Pasó a swap lo que no usaban: {}. {big}", apps.join(", ")))
+        } else {
+            let why = if swap_full { "La swap está casi llena o no hay. " } else { "No había apps en reposo que aliviar. " };
+            (format!("Memoria al {used:.0} %"), format!("{why}{big}"))
+        };
+        self.system(10.0, Notice::card("utilities-system-monitor-symbolic", "Memoria", &title, &body));
+    }
+
+    /// Terminó el CI de la rama actual de un proyecto.
+    pub fn ci(&mut self, it: &crate::dev::ci::Item) {
+        let where_ = format!("{} · {}", it.slug.rsplit('/').next().unwrap_or(&it.slug), it.branch);
+        if it.state == "SUCCESS" {
+            let mut n = Notice::pill("emblem-ok-symbolic", &format!("CI pasó · {where_}"), Some("green"));
+            n.cat = Some("github");
+            self.show(4.0, n);
+            return;
+        }
+        self.sink.play(&["dialog-warning.oga", "bell.oga"]);
+        let bad = it.failed.clone().unwrap_or_default();
+        let body = match &bad.step {
+            Some(step) => format!("{} · paso «{step}»", bad.check),
+            None => bad.check.clone(),
+        };
+        let url = bad.url.or_else(|| it.url.clone());
+        self.alert_with(10.0, "GitHub · CI", "dialog-error-symbolic", &format!("CI falló · {where_}"), &body, Action::OpenGithub(url));
+    }
+
     /// Terminó una orden larga de la terminal.
     pub fn long_command(&mut self, name: &str, rc: i32, secs: u64) {
         let ok = rc == 0;
