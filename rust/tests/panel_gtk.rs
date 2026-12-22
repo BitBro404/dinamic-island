@@ -243,6 +243,13 @@ fn paginas_de_herramientas() {
     let mut l = Vec::new();
     textos(p.root.upcast_ref(), &mut l);
     assert!(l.iter().any(|t| t.starts_with("feat  →  main")) && l.iter().any(|t| t == "CHECKS · 1 · 1 fallan"), "{l:?}");
+    // mientras GitHub trabaja se ve la ruedita en vez de los botones
+    c.dev.gh.busy = vec!["https://github.com/o/isla/pull/7".into()];
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t == "Enviando a GitHub…"), "{l:?}");
+    c.dev.gh.busy.clear();
 
     // GitHub vive en Proyectos
     assert_eq!(p.go("github"), "projects");
