@@ -645,7 +645,15 @@ impl PillView {
     }
 
     pub fn card(&self, ev: &Notice, now: &str, hold: bool) {
-        if let Some(icon) = ev.icon.as_deref() {
+        // la imagen del aviso (foto, miniatura) va en el hueco de la portada, recortada en cuadrado
+        let img = ev.image.as_deref().and_then(|p| gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(p, 168, 168, true).ok()).map(|pb| {
+            let s = pb.width().min(pb.height());
+            pb.new_subpixbuf((pb.width() - s) / 2, (pb.height() - s) / 2, s, s)
+        });
+        if let Some(pb) = img {
+            self.k_art.set_pixbuf(Some(pb));
+            self.k_left.set_visible_child_name("art");
+        } else if let Some(icon) = ev.icon.as_deref() {
             self.k_icon.set_from_icon_name(
                 Some(&crate::ui::widgets::icon_name(icon)),
                 gtk::IconSize::Dialog,

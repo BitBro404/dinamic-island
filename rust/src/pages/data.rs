@@ -227,6 +227,8 @@ pub struct PomoInfo {
     pub active: bool,
     pub left: f64,
     pub cycle: String,
+    /// Ajustes: minutos de enfoque, descanso y descanso largo, largo cada N y seguir solo.
+    pub conf: (u32, u32, u32, u32, bool),
 }
 
 impl Default for PomoInfo {
@@ -237,6 +239,7 @@ impl Default for PomoInfo {
             active: false,
             left: 25.0 * 60.0,
             cycle: "Sesión 1 de 4".into(),
+            conf: (25, 5, 15, 4, true),
         }
     }
 }

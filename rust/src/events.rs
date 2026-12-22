@@ -27,6 +27,8 @@ pub struct Notice {
     pub action: Action,
     /// Categoría: decide si se ve con la isla escondida (`ui::tab`).
     pub cat: Option<&'static str>,
+    /// Imagen del aviso (foto del contacto, miniatura…): archivo local.
+    pub image: Option<String>,
 }
 
 impl Notice {

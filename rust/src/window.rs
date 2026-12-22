@@ -1285,6 +1285,14 @@ impl Islands {
                 self.save_config();
                 self.apply_skin();
             }
+            Ui::Cmd(c @ Cmd::PomoConf(..)) => {
+                if let Cmd::PomoConf(work, short, long, every, auto) = c {
+                    let p = &mut self.config.pomodoro;
+                    (p.work, p.short, p.long, p.every, p.auto) = (work.clamp(1, 180), short.clamp(1, 60), long.clamp(1, 120), every.clamp(1, 12), auto);
+                    self.save_config();
+                }
+                self.runtime.borrow_mut().command(c);
+            }
             Ui::Cmd(Cmd::Style(key)) => {
                 self.config.extra.insert("style".into(), key.into());
                 self.save_config();
