@@ -178,13 +178,28 @@ pub fn paint(cr: &Context, s: &Scene) {
     let (pl, pt, pr, pb) = s.pad;
     let (mut w, mut h) = (s.size.0 - (pl + pr) as f64, s.size.1 - (pt + pb) as f64);
     cr.translate(pl as f64, pt as f64);
-    if s.view == "compact" && !s.bubbles.is_empty() {
+    if matches!(s.view, "compact" | "tab") && !s.bubbles.is_empty() {
         paint_bubbles(cr, w, h, s.vertical, s.bubbles, s.skin);
         let ext = bubble_extension(s.bubbles.len()) as f64;
         if s.vertical {
             h = (h - ext).max(1.0);
         } else {
             w = (w - ext).max(1.0);
+        }
+        if s.view == "tab" {
+            // la raya conserva su grosor, pegada a su borde
+            let t = crate::ui::style::TAB_THICK as f64;
+            if s.vertical {
+                if s.edge == Some("right") {
+                    cr.translate(w - t, 0.0);
+                }
+                w = t;
+            } else {
+                if s.edge == Some("bottom") {
+                    cr.translate(0.0, h - t);
+                }
+                h = t;
+            }
         }
     }
     let path = notch_path(s.edge, w, h);

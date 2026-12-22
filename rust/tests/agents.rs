@@ -131,3 +131,24 @@ fn textos_de_la_pagina() {
     assert!(quota_lines(&l, 3.0 * 86400.0, true).0.contains("se reinició"));
     assert_eq!(ago_text(0.0, 7200.0), "hace 2 h");
 }
+
+#[test]
+fn cuota_de_la_app_de_escritorio() {
+    let dir = std::env::temp_dir().join(format!("isla-desktop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("plan-usage-history.json");
+    let t = 1_800_000_000.0;
+    let body = json!({"version": 2, "samples": [
+        {"t": (t - 900.0) as i64 * 1000, "org": "o", "u": {"fh": 6, "sd": 1}},
+        {"t": t as i64 * 1000, "org": "o", "u": {"fh": 13, "sd": 2}}
+    ]});
+    std::fs::write(&f, body.to_string()).unwrap();
+    let (l, at) = claude_desktop(&f, t + 60.0);
+    assert_eq!(at, Some(t));
+    assert_eq!(session_limit(&l, t + 60.0).map(|l| (l.used_percent, l.window_minutes)), Some((13.0, 300)));
+    // muestra de hace más de 5 h: la sesión ya no vale, la semanal sí
+    let (l, _) = claude_desktop(&f, t + 6.0 * 3600.0);
+    assert_eq!(l.iter().map(|l| l.window_minutes).collect::<Vec<_>>(), [10080]);
+    assert_eq!(claude_desktop(&dir.join("no"), t), (Vec::new(), None));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

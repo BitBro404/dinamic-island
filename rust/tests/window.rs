@@ -5,7 +5,7 @@ use isla_dinamica::platform::placement::relaunch_env;
 use isla_dinamica::ui::dock::{
     dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout,
 };
-use isla_dinamica::window::{is_drag, is_tap, leave_delay, sync_monitors, MonitorChange};
+use isla_dinamica::window::{escape_closes, is_drag, is_tap, leave_delay, sync_monitors, MonitorChange};
 
 const MW: f64 = 1920.0;
 const MH: f64 = 1080.0;
@@ -182,4 +182,12 @@ fn relanzamiento_x11_una_sola_vez() {
         _ => None,
     })
     .is_none());
+}
+
+#[test]
+fn escape_cierra_salvo_si_hay_texto() {
+    assert!(escape_closes(true, None));
+    assert!(escape_closes(true, Some("")));
+    assert!(!escape_closes(true, Some("llamar a Ana"))); // primero borra lo escrito
+    assert!(!escape_closes(false, None));
 }

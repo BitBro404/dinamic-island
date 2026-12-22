@@ -25,6 +25,8 @@ fn ctx() -> LiveCtx {
 
 fn navega_y_cae_en_inicio() {
     let p = Panel::new();
+    // sin navegar, lo que se ve al abrir es Inicio (antes asomaba Wi-Fi, la primera página visible)
+    assert_eq!(p.root.visible_child_name().as_deref(), Some("home"));
     assert!(
         p.root.child_by_name("home").is_some(),
         "falta la página home"
@@ -32,6 +34,13 @@ fn navega_y_cae_en_inicio() {
     assert_eq!(p.go("home"), "home");
     assert_eq!(p.go("no-existe"), "home");
     assert_eq!(p.page(), "home");
+    isla_dinamica::ui::skins::apply(isla_dinamica::ui::skins::skin_for("D", true));
+    // ninguna página puede pedir más ancho que el panel, o lo de la derecha (interruptores) queda fuera
+    for page in p.root.children() {
+        let name = p.root.child_name(&page).unwrap_or_default();
+        let w = page.preferred_width().0;
+        assert!(w <= isla_dinamica::ui::style::W_EXP, "{name} pide {w} px de ancho");
+    }
 }
 
 fn inicio_pinta_reloj_fecha_y_bateria() {

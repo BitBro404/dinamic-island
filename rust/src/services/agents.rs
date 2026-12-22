@@ -441,6 +441,26 @@ pub fn claude_cached(path: &Path) -> (Vec<Limit>, Option<f64>) {
     (lims, c.get("fetchedAtMs").and_then(Value::as_f64).map(|ms| ms / 1000.0))
 }
 
+/// Cuota que guarda la app de escritorio de Claude cada ~15 min (`plan-usage-history.json`):
+/// `fh` = sesión de 5 h y `sd` = semanal, en %. La sesión caduca si la muestra tiene más de 5 h.
+pub fn claude_desktop(path: &Path, now: f64) -> (Vec<Limit>, Option<f64>) {
+    let v: Value = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let Some(last) = v["samples"].as_array().and_then(|a| a.iter().max_by_key(|s| s["t"].as_i64().unwrap_or(0))) else {
+        return (Vec::new(), None);
+    };
+    let Some(at) = last["t"].as_f64().map(|ms| ms / 1000.0) else { return (Vec::new(), None) };
+    let mut out = Vec::new();
+    for (key, minutes) in [("fh", 300), ("sd", 10080)] {
+        if let Some(pct) = last["u"][key].as_f64().filter(|_| key != "fh" || now - at < 300.0 * 60.0) {
+            out.push(Limit { used_percent: pct, window_minutes: minutes, ..Default::default() });
+        }
+    }
+    (out, Some(at))
+}
+
 pub fn parse_codex(body: &Value) -> Vec<Limit> {
     let rl = &body["rate_limit"];
     ["primary", "secondary"]
@@ -645,7 +665,12 @@ impl Agents {
             }
             self.live_ts = Some(now);
         }
-        let (cached, as_of) = claude_cached(&self.home.join(".claude.json"));
+        let (mut cached, mut as_of) = claude_cached(&self.home.join(".claude.json"));
+        // la app de escritorio no deja su sesión a la CLI, pero sí guarda la cuota
+        let desktop = claude_desktop(&self.home.join(".config/Claude/plan-usage-history.json"), now);
+        if desktop.1 > as_of && !desktop.0.is_empty() {
+            (cached, as_of) = desktop;
+        }
         let (claude_limits, claude_as_of) = match &self.live[0] {
             l if l.is_empty() => (cached, as_of),
             l => (l.clone(), self.live_ts),

@@ -18,6 +18,8 @@ pub struct Activity {
     pub progress: Option<f64>,
     pub art: bool,
     pub count: Option<u32>,
+    /// Texto corto en lugar del icono (el % de un agente sobre la pestaña).
+    pub badge: Option<String>,
 }
 
 impl Activity {
@@ -99,6 +101,17 @@ fn act(key: &str, label: &str, icon: &str, accent: &str, page: &str, tip: String
         tip,
         ..Default::default()
     }
+}
+
+/// Burbujas que se ven también con la isla escondida en pestaña: agentes con su % de sesión escrito.
+pub fn tab_bubbles(acts: &[Activity]) -> Vec<Activity> {
+    acts.iter()
+        .filter(|a| a.key.starts_with("agent-"))
+        .filter_map(|a| {
+            let p = a.progress?;
+            Some(Activity { badge: Some(format!("{:.0}%", p * 100.0)), ..a.clone() })
+        })
+        .collect()
 }
 
 /// Actividades en curso, de más a menos importante (`activities` de `ui/bubbles.py`).
