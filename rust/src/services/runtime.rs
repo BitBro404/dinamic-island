@@ -16,6 +16,7 @@ use crate::dev::gitwatch as gw;
 use crate::dev::servers as srv;
 use crate::dev::github as gh;
 use crate::dev::deploys as dp;
+use crate::dev::ci;
 use std::collections::HashMap;
 use crate::pages::format::{download_action, OpenAction};
 use crate::pages::states::PowerAction;
@@ -28,7 +29,7 @@ use crate::platform::{lock, session_actions};
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
 use crate::services::exec;
-use crate::services::{downloads, drives, network, sysmon};
+use crate::services::{downloads, drives, memrelief, network, sysmon};
 use crate::services::intervals;
 use crate::services::media::{self, MediaNow};
 use crate::services::netmon::{default_iface, local_ip, online_state, parse_active, sample_rates};
@@ -289,6 +290,8 @@ pub struct Runtime {
     first_status: bool,
     sys_prev: Option<sysmon::Raw>,
     sys_busy: bool,
+    relief: memrelief::Relief,
+    relief_busy: bool,
     alerts: sysmon::Alerts,
     temp: Option<PathBuf>,
     fx: FxState,
@@ -323,6 +326,7 @@ pub struct Runtime {
     sv: Servers,
     git: Git,
     gh: Gh,
+    ci: Ci,
     agents_warned: HashMap<&'static str, f64>,
     wait: agents::Wait,
     /// `wl-paste --watch`: vive mientras la isla.
@@ -356,6 +360,8 @@ impl Runtime {
             first_status: true,
             sys_prev: None,
             sys_busy: false,
+            relief: memrelief::Relief::default(),
+            relief_busy: false,
             alerts: Default::default(),
             temp: temp_path(),
             fx: FxState {
@@ -387,6 +393,7 @@ impl Runtime {
             agents: std::sync::Arc::new(std::sync::Mutex::new(agents::Agents::new(&glib::home_dir()))),
             agents_busy: false,
             gh: Gh::default(),
+            ci: Ci::default(),
             long_watch: None,
             notify_conn: None,
             presence: None,
@@ -465,6 +472,8 @@ impl Runtime {
             (60_000, |rt: &mut Self| rt.scan_git(false)),
             (300_000, Self::refresh_github),
             (30_000, |rt: &mut Self| rt.refresh_deploys(false)),
+            (30_000, |rt: &mut Self| rt.refresh_ci(false)),
+            (memrelief::EVERY_MS, Self::step_relief),
         ] {
             let weak = Rc::downgrade(me);
             let mut p = Poller::glib(move || {
@@ -1148,6 +1157,7 @@ impl Runtime {
             "git" => self.scan_git(false),
             "github" => self.refresh_github(),
             "deploys" => self.refresh_deploys(true),
+            "ci" => self.refresh_ci(true),
             "presence" => {
                 if let Some((tx, ..)) = &self.presence {
                     let _ = tx.send(presence_rt::PCmd::Enabled(on));
@@ -2276,6 +2286,11 @@ impl Runtime {
             git_msg: self.git.msg.clone(),
             syncing: self.git.syncing.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             gh: self.gh_info(),
+            ci: {
+                let mut v: Vec<ci::Item> = self.ci.items.values().flatten().cloned().collect();
+                v.sort_by(|a, b| (&a.slug, &a.branch).cmp(&(&b.slug, &b.branch)));
+                v
+            },
         };
         let mut core = self.core.borrow_mut();
         if core.services.dev != info {
@@ -2319,6 +2334,17 @@ struct Gh {
     deploys_loading: bool,
     /// Ya hubo una primera carga (antes no se avisa de lo viejo).
     deploys_first: bool,
+}
+
+/// CI en vivo de la rama actual de cada repo (dev/ci.rs).
+#[derive(Default)]
+struct Ci {
+    /// (repo, rama) → último estado; None = el commit no tiene CI.
+    items: HashMap<(String, String), Option<ci::Item>>,
+    loading: bool,
+    at: f64,
+    /// Repo → cuándo se avisó, para no repetir el aviso con el CI de su PR.
+    told: HashMap<String, f64>,
 }
 
 const DEPLOY_REPOS_Q: &str = "query { viewer { organizations(first: 10) { nodes { repositories(first: 20, orderBy: {field: PUSHED_AT, direction: DESC}) { nodes { nameWithOwner pushedAt isArchived } } } } repositories(first: 10, ownerAffiliations: [OWNER], orderBy: {field: PUSHED_AT, direction: DESC}) { nodes { nameWithOwner pushedAt isArchived } } } }";
@@ -2494,7 +2520,8 @@ impl Runtime {
         for p in &mine {
             if let Some((ci, review)) = self.gh.prev.get(&p.id) {
                 let was_pending = matches!(ci.as_deref(), Some("PENDING" | "EXPECTED"));
-                if was_pending && matches!(p.ci.as_deref(), Some("SUCCESS" | "FAILURE" | "ERROR")) {
+                let told = epoch() - self.ci.told.get(&p.repo).copied().unwrap_or(0.0) < ci::TOLD_FOR;
+                if was_pending && !told && matches!(p.ci.as_deref(), Some("SUCCESS" | "FAILURE" | "ERROR")) {
                     events.push(("ci", gh_event(p)));
                 }
                 if p.review != *review && matches!(p.review.as_deref(), Some("APPROVED" | "CHANGES_REQUESTED")) {
@@ -2711,6 +2738,127 @@ impl Runtime {
                 Err(e) => eprintln!("despliegues: {}", e.chars().take(200).collect::<String>()),
             }
         });
+    }
+
+    /// Con la RAM al 90 % durante 15 s, pasa a swap la memoria fría de las apps en reposo.
+    fn step_relief(&mut self) {
+        if self.relief_busy {
+            return;
+        }
+        if !self.core.borrow().is_feature("mem_relief") {
+            self.relief.reset();
+            return;
+        }
+        let Some(mem) = memrelief::meminfo() else { return };
+        match self.relief.check(epoch(), &mem) {
+            memrelief::Next::Nothing => {}
+            memrelief::Next::Snapshot => self.relief.before = memrelief::read_apps(&memrelief::apps_dir()),
+            memrelief::Next::Act { secs, need, swap_full } => {
+                self.relief_busy = true;
+                let before = std::mem::take(&mut self.relief.before);
+                let weak = self.weak();
+                glib::MainContext::default().spawn_local(async move {
+                    let got = gio::spawn_blocking(move || {
+                        let root = memrelief::apps_dir();
+                        let asked = if swap_full { Vec::new() } else { memrelief::plan(&before, &memrelief::read_apps(&root), secs, need) };
+                        for (group, size) in &asked {
+                            memrelief::reclaim(&root, group, *size);
+                        }
+                        let after = memrelief::meminfo().map_or(mem.avail, |m| m.avail);
+                        let freed = if asked.is_empty() { 0 } else { after.saturating_sub(mem.avail) };
+                        let apps: Vec<String> = asked.iter().map(|(g, _)| memrelief::app_name(g)).collect();
+                        (freed, apps, memrelief::biggest(3))
+                    })
+                    .await;
+                    let Some(rt) = weak.upgrade() else { return };
+                    let mut rt = rt.borrow_mut();
+                    rt.relief_busy = false;
+                    if let Ok((freed, apps, top)) = got {
+                        let used = 100.0 * mem.total.saturating_sub(mem.avail) as f64 / mem.total as f64;
+                        let mut core = rt.core.borrow_mut();
+                        EventRouter::new(&mut *core).memory(freed, &apps, swap_full, used, &top);
+                    }
+                });
+            }
+        }
+    }
+
+    fn refresh_ci(&mut self, force: bool) {
+        if self.ci.loading {
+            return;
+        }
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if self.core.borrow().is_feature("ci") {
+            for r in &self.git.repos {
+                if let (Some(slug), Some(branch), None) = (&r.slug, &r.branch, &r.error) {
+                    let t = (slug.clone(), branch.clone());
+                    if branch != "(detached)" && !targets.contains(&t) {
+                        targets.push(t);
+                    }
+                }
+            }
+            targets.truncate(ci::MAX_REPOS);
+        }
+        if targets.is_empty() || glib::find_program_in_path("gh").is_none() {
+            if !self.ci.items.is_empty() {
+                self.ci.items.clear();
+                self.publish_dev();
+            }
+            return;
+        }
+        let busy = self.ci.items.values().flatten().any(|i| i.state == "PENDING");
+        if !force && epoch() - self.ci.at < if busy { ci::BUSY } else { ci::CALM } {
+            return;
+        }
+        self.ci.loading = true;
+        let q = ci::build_query(&targets);
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let got = gio::spawn_blocking(move || -> Result<Value, String> {
+                let env = [("GH_PROMPT_DISABLED", "1"), ("NO_COLOR", "1")];
+                let o = exec::output("gh", &["api", "graphql", "-f", &format!("query={q}")], &env).map_err(|e| e.to_string())?;
+                let err = || String::from_utf8_lossy(&o.stderr).trim().to_string();
+                // un repo sin acceso da error, pero los demás llegan igual en «data»
+                let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| err())?;
+                v.get("data").filter(|d| d.is_object()).cloned().ok_or_else(err)
+            })
+            .await
+            .unwrap_or_else(|_| Err("falló".into()));
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            rt.ci.loading = false;
+            rt.ci.at = epoch();
+            match got {
+                Ok(data) => rt.apply_ci(&targets, &data),
+                Err(e) => eprintln!("ci: {}", e.chars().take(200).collect::<String>()),
+            }
+        });
+    }
+
+    fn apply_ci(&mut self, targets: &[(String, String)], data: &Value) {
+        let mut fired = Vec::new();
+        let mut items = HashMap::new();
+        for (i, key) in targets.iter().enumerate() {
+            let it = ci::parse_ref(&key.0, &key.1, data.get(format!("r{i}")).unwrap_or(&Value::Null));
+            // solo repos que ya estaban: lo que había al arrancar no avisa
+            if let (Some(old), Some(new)) = (self.ci.items.get(key), &it) {
+                if ci::finished(old.as_ref(), new) {
+                    fired.push(new.clone());
+                }
+            }
+            items.insert(key.clone(), it);
+        }
+        self.ci.items = items;
+        if !fired.is_empty() {
+            let now = epoch();
+            let mut core = self.core.borrow_mut();
+            let mut router = EventRouter::new(&mut *core);
+            for it in &fired {
+                self.ci.told.insert(it.slug.clone(), now);
+                router.ci(it);
+            }
+        }
+        self.publish_dev();
     }
 
     fn apply_deploys(&mut self, items: Vec<dp::Deploy>) {

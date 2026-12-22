@@ -12,6 +12,7 @@ pub mod power;
 pub mod privacy;
 pub mod reminders;
 pub mod runtime;
+pub mod memrelief;
 pub mod sysmon;
 pub mod weather;
 pub mod agents;

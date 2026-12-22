@@ -4,6 +4,7 @@
 //! construye aparte inyectando lectores de `/proc` o ejecutores; aquí solo viven
 //! los parseos, las reglas y las comprobaciones de seguridad.
 
+pub mod ci;
 pub mod deploys;
 pub mod devnews;
 pub mod fmt;

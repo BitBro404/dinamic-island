@@ -86,7 +86,7 @@ fn fx_sample() -> FxInfo {
 }
 
 #[test]
-fn registro_de_16_paginas_y_20_features() {
+fn registro_de_16_paginas_y_22_features() {
     utc();
     let keys: Vec<&str> = PAGES.iter().map(|p| p.key).collect();
     assert_eq!(
@@ -135,6 +135,7 @@ fn registro_de_16_paginas_y_20_features() {
             "ms",
             "servers",
             "sysmon",
+            "mem_relief",
             "netmon",
             "downloads",
             "reminders",
@@ -143,17 +144,18 @@ fn registro_de_16_paginas_y_20_features() {
             "presence",
             "agents",
             "agent_wait",
+            "ci",
             "long_cmd",
             "bub_more",
         ]
     );
-    assert_eq!(FEATURES.len(), 21);
+    assert_eq!(FEATURES.len(), 23);
     assert_eq!(FEATURES[1].title, "Hora en formato 24 h");
     assert_eq!(
         FEATURES[1].desc,
         "Apágalo para ver la hora en 12 h (3:58 pm)"
     );
-    assert_eq!(FEATURES[11].title, "Red y VPN");
+    assert_eq!(FEATURES[12].title, "Red y VPN");
     let tools: Vec<&str> = TOOLS.iter().map(|t| t.page).collect();
     assert_eq!(tools, ["presence", "github", "projects", "servers", "fx", "reminders", "downloads", "system", "network"]);
     assert!(TOOLS.iter().all(|t: &Tool| t.icon.ends_with("-symbolic")));
