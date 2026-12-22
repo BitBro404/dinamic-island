@@ -105,7 +105,22 @@ Cada función aprobada lleva su interruptor en la página de funciones que ya ex
 6. **Cambio de contexto**: rama, cambios sin commit y PR del proyecto enfocado.
 7. **Portapapeles dev**: formatear JSON, decodificar JWT/Base64, convertir timestamps, todo local.
 
-**Hechas 1, 2 y 3 (2026-12-20)**; 4–7 sin empezar.
+**Hechas 1, 2 y 3 (2026-12-20); 4 y 5 (2026-12-21)**; 6 y 7 sin empezar.
+
+### 5.4 Puertos y 5.5 Contenedores (en Rust, 2026-12-21)
+
+Hecho hoy en Servidores: servidores de desarrollo propios (abrir, detener, reiniciar), grupos Docker (abrir, reiniciar,
+detener) y avisos de arranque/caída. Falta y se hace aquí:
+
+- [x] 5.4 Interruptor `ports`: sección «Otros puertos» con todo puerto TCP a la escucha que no salga ya como servidor:
+      programa y pid (solo visibles si son tuyos), si escucha solo en este equipo o abierto a la red, abrir en el
+      navegador y cerrar (SIGTERM con «¿Seguro?», solo procesos tuyos y comprobando que el pid sigue en ese puerto).
+- [x] 5.5 Interruptor `containers`: aviso cuando un contenedor entra en bucle de reinicio (estado `restarting` de
+      `docker ps`) y botón «Ver logs» que abre la terminal con `docker logs -f --tail 200` (o `docker compose -p … logs`).
+- Pruebas: parseo de `ss` para puertos, detección de reinicios, argv de logs con nombres validados.
+- Validadas por el usuario el 2026-12-21.
+- Límite: en este equipo Docker da «permission denied» (usuario fuera del grupo `docker`): contenedores solo con pruebas.
+
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 

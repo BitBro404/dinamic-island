@@ -519,6 +519,12 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
                 Some("red"),
                 format!("No se pudo relanzar · {where_}"),
             ),
+            "crash" => (
+                8.0,
+                "view-refresh-symbolic",
+                Some("red"),
+                format!("Se reinicia sin parar · {where_}"),
+            ),
             _ => (
                 6.0,
                 "dialog-error-symbolic",

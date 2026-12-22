@@ -1153,7 +1153,7 @@ impl Runtime {
                 self.refresh_agents(false);
             }
             "agent_wait" => self.step_wait(),
-            "servers" => self.scan_servers(false),
+            "servers" | "ports" | "containers" => self.scan_servers(false),
             "git" => self.scan_git(false),
             "github" => self.refresh_github(),
             "deploys" => self.refresh_deploys(true),
@@ -1426,6 +1426,8 @@ impl Runtime {
             Cmd::ServerRestart(port) => self.server_stop(port, true),
             Cmd::DockerStop(key) => self.docker_verb(&key, "stop"),
             Cmd::DockerRestart(key) => self.docker_verb(&key, "restart"),
+            Cmd::PortKill(port) => self.port_kill(port),
+            Cmd::DockerLogs(key) => self.docker_logs(&key),
             Cmd::Relaunch(i) => self.relaunch(i),
             Cmd::Forget(i) => {
                 if i < self.sv.recent.len() {
@@ -1868,6 +1870,10 @@ struct Servers {
     restart: HashMap<u16, srv::Recent>,
     docker_busy: std::collections::HashSet<String>,
     hint: String,
+    /// Puertos que no salen como servidor (interruptor «ports»).
+    ports: Vec<srv::Port>,
+    /// Contenedores en bucle de reinicio ya avisados.
+    restarting: std::collections::HashSet<String>,
 }
 
 /// Repos vigilados (`services/gitwatch.py`), sin las cuentas de GitHub.
@@ -1952,13 +1958,15 @@ impl Runtime {
         glib::MainContext::default().spawn_local(async move {
             let got = gio::spawn_blocking(|| {
                 let ss = exec::output("ss", &["-ltnpH"], &[]).ok().filter(|o| o.status.success())?;
-                let items = srv::parse_ss(&String::from_utf8_lossy(&ss.stdout), &srv::SysProc);
+                let ss = String::from_utf8_lossy(&ss.stdout);
+                let (items, ports) = (srv::parse_ss(&ss, &srv::SysProc), srv::parse_ports(&ss));
                 const FMT: &str = "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Image}}";
                 let docker = exec::output("docker", &["ps", "--format", FMT], &[])
                     .ok()
                     .filter(|o| o.status.success())
-                    .map(|o| srv::docker_groups(&srv::parse_docker_ps(&String::from_utf8_lossy(&o.stdout))));
-                Some((items, docker))
+                    .map(|o| srv::parse_docker_ps(&String::from_utf8_lossy(&o.stdout)));
+                let restarting = docker.as_deref().map(srv::restarting);
+                Some((items, docker.map(|c| srv::docker_groups(&c)), ports, restarting))
             })
             .await
             .ok()
@@ -1967,8 +1975,9 @@ impl Runtime {
             let mut rt = rt.borrow_mut();
             rt.sv.busy = false;
             match got {
-                Some((items, docker)) => {
+                Some((items, docker, ports, restarting)) => {
                     rt.apply_servers(items, docker);
+                    rt.apply_ports(ports, restarting);
                     if manual {
                         let n = rt.sv.items.len() + rt.sv.docker.len();
                         rt.sv.hint = srv::scan_hint(Some(n));
@@ -1979,6 +1988,48 @@ impl Runtime {
             }
             rt.publish_dev();
         });
+    }
+
+    fn apply_ports(&mut self, ports: Vec<srv::Port>, restarting: Option<Vec<String>>) {
+        let (show, watch) = {
+            let c = self.core.borrow();
+            (c.is_feature("ports"), c.is_feature("containers"))
+        };
+        let shown = |p: &srv::Port| self.sv.items.contains_key(&p.port) || self.sv.docker.values().any(|g| g.ports.contains(&p.port));
+        self.sv.ports = if show { ports.into_iter().filter(|p| !shown(p)).collect() } else { Vec::new() };
+        if let Some(now) = restarting {
+            let new: Vec<String> = now.iter().filter(|n| !self.sv.restarting.contains(*n)).cloned().collect();
+            for n in new.iter().filter(|_| watch) {
+                self.server_event("crash", n, None);
+            }
+            self.sv.restarting = now.into_iter().collect();
+        }
+    }
+
+    /// SIGTERM al dueño de un puerto, si sigue siendo el mismo proceso (lo confirmó el usuario).
+    fn port_kill(&mut self, port: u16) {
+        let Some(pid) = self.sv.ports.iter().find(|p| p.port == port).and_then(|p| p.pid) else { return };
+        self.sv.hint = format!("Cerrando el puerto {port}…");
+        self.publish_dev();
+        std::thread::spawn(move || {
+            // el número de puerto pudo pasar a otro proceso: solo se cierra si el pid sigue ahí
+            let still = exec::output("ss", &["-ltnpH"], &[])
+                .ok()
+                .is_some_and(|o| srv::parse_ports(&String::from_utf8_lossy(&o.stdout)).iter().any(|p| p.port == port && p.pid == Some(pid)));
+            if still {
+                let _ = std::process::Command::new("/bin/kill").args(["-TERM", "--", &pid.to_string()]).status();
+            }
+        });
+    }
+
+    fn docker_logs(&mut self, key: &str) {
+        let Some(argv) = self.sv.docker.get(key).and_then(srv::logs_argv) else { return };
+        let which = |n: &str| glib::find_program_in_path(n).map(|p| p.display().to_string());
+        let home = glib::home_dir().display().to_string();
+        if !crate::dev::terminal::terminal_argv(&home, &argv, which).is_some_and(|t| launch(&t)) {
+            self.sv.hint = "No encontré una terminal para ver los logs".into();
+            self.publish_dev();
+        }
     }
 
     fn server_event(&mut self, kind: &str, name: &str, port: Option<u16>) {
@@ -2286,6 +2337,7 @@ impl Runtime {
             git_msg: self.git.msg.clone(),
             syncing: self.git.syncing.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             gh: self.gh_info(),
+            ports: self.sv.ports.clone(),
             ci: {
                 let mut v: Vec<ci::Item> = self.ci.items.values().flatten().cloned().collect();
                 v.sort_by(|a, b| (&a.slug, &a.branch).cmp(&(&b.slug, &b.branch)));
