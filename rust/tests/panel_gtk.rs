@@ -1,0 +1,183 @@
+//! Vistas GTK del panel. Sin harness: GTK exige un único hilo, así que los casos van en secuencia.
+//! Sin sesión gráfica se omite con mensaje (nunca pasa en falso: no imprime «ok»).
+
+use gtk::prelude::*;
+use isla_dinamica::pages::data::{Battery, Drive, LiveCtx, ReminderRow, WeatherData, WifiNet};
+use isla_dinamica::pages::states::PowerAction;
+use isla_dinamica::panel::Cmd;
+use isla_dinamica::panel::ui::Panel;
+use std::cell::Cell;
+use std::rc::Rc;
+
+fn ctx() -> LiveCtx {
+    LiveCtx {
+        now: 1_700_000_000.0,
+        clock24: true,
+        battery: Battery {
+            present: true,
+            percent: 73.0,
+            charging: true,
+            limit: None,
+        },
+        ..Default::default()
+    }
+}
+
+fn navega_y_cae_en_inicio() {
+    let p = Panel::new();
+    assert!(
+        p.root.child_by_name("home").is_some(),
+        "falta la página home"
+    );
+    assert_eq!(p.go("home"), "home");
+    assert_eq!(p.go("no-existe"), "home");
+    assert_eq!(p.page(), "home");
+}
+
+fn inicio_pinta_reloj_fecha_y_bateria() {
+    let p = Panel::new();
+    p.render(&ctx());
+    let c = ctx();
+    assert_eq!(p.home.clock.text(), isla_dinamica::fmt::hm(c.now, true));
+    assert!(!p.home.date.text().is_empty(), "fecha vacía");
+    assert!(
+        p.home.battery.text().contains("73%"),
+        "batería: {}",
+        p.home.battery.text()
+    );
+    let sin = LiveCtx {
+        battery: Battery::default(),
+        ..ctx()
+    };
+    p.render(&sin);
+    assert!(p.home.battery.text().is_empty());
+}
+
+/// Todas las páginas de red y sistema se abren y se pintan, con datos y sin ellos.
+fn paginas_de_red_y_sistema() {
+    let mut c = ctx();
+    c.wifi.enabled = true;
+    c.wifi.nets = vec![WifiNet {
+        ssid: "Casa".into(),
+        signal: 80,
+        secure: true,
+        ..Default::default()
+    }];
+    c.drives = vec![Drive {
+        name: "MEMORIA".into(),
+        ..Default::default()
+    }];
+    c.sys.top = vec![("chrome".into(), 80.0, 1 << 30)];
+    let p = Panel::new();
+    for page in ["wifi", "bt", "network", "system", "usb", "power", "downloads", "more"] {
+        assert_eq!(p.go(page), page);
+        p.render(&ctx());
+        p.render(&c);
+        assert!(!p.waiting(), "{page}");
+    }
+}
+
+fn botones(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+    if let Some(b) = w.downcast_ref::<gtk::Button>() {
+        out.push(b.clone());
+    }
+    if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|x| botones(x, out));
+    }
+}
+
+/// Apagar pide un segundo clic, y cambiar de página lo cancela.
+fn apagar_pide_confirmacion() {
+    let p = Panel::new();
+    let sent = Rc::new(Cell::new(0));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        if matches!(c, Cmd::Power(PowerAction::Poweroff)) {
+            n.set(n.get() + 1);
+        }
+    });
+    p.go("power");
+    let mut all = Vec::new();
+    botones(&p.root.child_by_name("power").unwrap(), &mut all);
+    let off = all.last().unwrap();
+    off.emit_clicked();
+    assert!(p.waiting() && sent.get() == 0);
+    p.go("home");
+    p.go("power");
+    off.emit_clicked();
+    assert_eq!(sent.get(), 0, "la confirmación no sobrevive a cambiar de página");
+    off.emit_clicked();
+    assert_eq!(sent.get(), 1);
+}
+
+fn paginas_de_herramientas() {
+    let mut c = ctx();
+    c.timer_left = Some(90.0);
+    c.clipboard = vec!["hola\nmundo".into()];
+    c.reminders = vec![ReminderRow {
+        id: "1".into(),
+        text: "llamar".into(),
+        at: c.now + 60.0,
+    }];
+    c.fx.trm = Some(4000.0);
+    c.fx.prev = Some(3990.0);
+    c.fx.history = vec![("2026-12-19".into(), 3990.0), ("2026-12-20".into(), 4000.0)];
+    c.weather.data = Some(WeatherData {
+        temp: 20.0,
+        hours: vec![Default::default(); 3],
+        days: vec![Default::default(); 2],
+        ..Default::default()
+    });
+    let p = Panel::new();
+    c.agents_running = vec!["claude"];
+    c.agents.claude = Some(Default::default());
+    c.agents.claude_limits = vec![Default::default()];
+    c.tasks = vec![Default::default()];
+    c.dev.servers = vec![isla_dinamica::dev::servers::ServerItem { port: 5173, mine: true, launch: Some(vec!["npm".into()]), ..Default::default() }];
+    c.dev.stopped = vec![(0, Default::default())];
+    c.dev.repos = vec![Default::default()];
+    c.dev.folders = vec![("~/x".into(), 1)];
+    c.dev.ignored = vec!["/x".into()];
+    c.notifs = vec![isla_dinamica::pages::data::NotifRow { app: "Outlook".into(), summary: "s".into(), body: "b".into(), ms: Some("outlook".into()), ..Default::default() }];
+    c.presence = isla_dinamica::services::presence_rt::PresenceSnap { state: "confirm", enrolled: true, thumb: Some((2, 1, vec![0; 6])), ..Default::default() };
+    c.features.push(("presence", true));
+    c.record_since = Some(0.0);
+    c.dev.gh.state = "ok";
+    c.dev.gh.updated = Some(1.0);
+    c.dev.gh.accounts = vec!["a".into(), "b".into()];
+    c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()) }];
+    c.dev.gh.mine = c.dev.gh.review.clone();
+    for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "github", "ms", "presence", "notifs", "record"] {
+        assert_eq!(p.go(page), page);
+        p.render(&ctx());
+        p.render(&c);
+    }
+    // con datos, Copias tiene la fila y su botón de quitar
+    p.go("clip");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    assert!(b.iter().any(|x| x.tooltip_text().as_deref() == Some("Quitar")));
+}
+
+fn main() {
+    if gtk::init().is_err() {
+        eprintln!("panel_gtk: sin sesión gráfica, se omite");
+        return;
+    }
+    let casos: &[(&str, fn())] = &[
+        ("navega_y_cae_en_inicio", navega_y_cae_en_inicio),
+        (
+            "inicio_pinta_reloj_fecha_y_bateria",
+            inicio_pinta_reloj_fecha_y_bateria,
+        ),
+        ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
+        ("apagar_pide_confirmacion", apagar_pide_confirmacion),
+        ("paginas_de_herramientas", paginas_de_herramientas),
+    ];
+    for (nombre, caso) in casos {
+        caso();
+        println!("test {nombre} ... ok");
+    }
+    println!("panel_gtk: {} ok", casos.len());
+}

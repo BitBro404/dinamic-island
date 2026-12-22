@@ -5,3 +5,4 @@ tests/capturas/
 # Plantilla facial local: en producción vive en ~/.config/isla-dinamica/identity/gallery.json
 # (fuera del repo). Se ignora también aquí por si se copia al árbol de trabajo.
 gallery.json
+/rust/target/
