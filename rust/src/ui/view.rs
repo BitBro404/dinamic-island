@@ -12,13 +12,6 @@ pub fn frame_size(view: &str, base: (i32, i32), vertical: bool, bubbles: usize) 
         } else {
             w += ext;
         }
-    } else if view == "tab" && bubbles > 0 {
-        // la raya sigue fina; la ventana crece lo justo para la burbuja a su lado
-        if vertical {
-            (w, h) = (w.max(crate::ui::style::BUB), h + ext);
-        } else {
-            (w, h) = (w + ext, h.max(crate::ui::style::BUB));
-        }
     }
     (w.max(1), h.max(1))
 }

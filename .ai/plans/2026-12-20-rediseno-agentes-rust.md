@@ -151,6 +151,28 @@ detener) y avisos de arranque/caída. Falta y se hace aquí:
 - [x] Docker: suspender/reanudar el demonio (`systemctl stop|start docker.socket docker.service`; la contraseña la
       pide polkit en su ventana).
 
+### 8. Proyectos + GitHub y burbujas de la pestaña (2026-12-21), validado por el usuario
+
+- [x] Una sola página «Proyectos»: arriba lo que te piden revisar; cada repo desplegable con git, sus PR, su CI y
+      sus despliegues, y botones grandes (Bajar, Subir, Editor, Carpeta, GitHub); luego lo de GitHub sin copia local,
+      fusionadas, bandeja y carpetas vigiladas. «github» abre Proyectos; el botón GitHub de Inicio y Más desaparece.
+- [x] Burbujas de la isla escondida colgando de la pestaña hacia dentro (abajo en el borde superior, hacia el
+      centro en vertical), pintadas con Cairo: A muescas, B gotas, C cuentas, D carpeta (por defecto), E puntos.
+      Se eligen en Más → «Burbujas con la isla escondida» (`tab_bubbles` en la config).
+- [x] Sin botón de Teams y correo en Inicio (no se usan); su interruptor sigue en Más.
+
+### 9. Motor de proyectos (2026-12-22), validado por el usuario
+
+- [x] Identificador: además de tus carpetas, busca repos en carpetas comunes que existan (`~/Projects`, `~/src`,
+      `~/code`…), sin `git fetch` en esas. Cada repo dice su tipo (Vite, Rust, Python…) por sus archivos.
+- [x] Pulsar un repo en Proyectos abre la página «Proyecto» (como GitHub Desktop): cambios con añadir/quitar del
+      stage y descartar (con confirmación), commit con mensaje, ramas (cambiarse y crear), historial con «por subir»,
+      Pull/Push/Publicar, fetch, Crear PR (abre la comparación en GitHub si la rama está publicada y subida), sus PR
+      y su CI. Todo se comprueba contra lo leído del repo antes de lanzar git.
+- [x] Fuera: el botón Proyectos de Inicio muestra ↑ por subir y ↓ por bajar de todos los repos, y cada fila de
+      Proyectos tiene bajar/subir sin entrar.
+- [x] Bloque PULL REQUEST: origen → destino (desplegable, por defecto la principal), estado en color y Crear PR.
+
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 

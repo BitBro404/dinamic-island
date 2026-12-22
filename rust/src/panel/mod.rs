@@ -30,6 +30,8 @@ pub enum Cmd {
     OpenFile(String),
     ShowFile(String),
     Style(&'static str),
+    /// Estilo de las burbujas de la pestaña (A–E).
+    TabBubbles(&'static str),
     Feature(&'static str, bool),
     /// Temporizador de tantos minutos; 0 = detener.
     Timer(u32),
@@ -57,6 +59,17 @@ pub enum Cmd {
     PortKill(u16),
     /// Abre la terminal con los logs de un grupo Docker.
     DockerLogs(String),
+    /// Motor de proyectos: abrir un repo y lo que se hace en él (ruta primero).
+    RepoOpen(String),
+    GitStage(String, Vec<String>),
+    GitUnstage(String, Vec<String>),
+    GitDiscard(String, String),
+    GitCommit(String, String),
+    GitSwitch(String, String),
+    GitNewBranch(String, String),
+    GitFetch(String),
+    /// Ruta y rama destino; el origen es la rama actual.
+    GitPr(String, String),
     /// Reanudar (true) o suspender (false) el demonio de Docker.
     Dockerd(bool),
     /// Logs / reinicio de una unidad systemd caída (nombre, de usuario).
@@ -216,6 +229,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
             ..s.wifi.clone()
         },
         style: skins::current().key.into(),
+        tab_bubbles: crate::ui::tabbub::current(),
         features: FEATURES.iter().map(|f| (f.key, core.is_feature(f.key))).collect(),
         net: NetInfo {
             wifi_active: q.wifi_active.clone(),

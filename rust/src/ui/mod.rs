@@ -10,5 +10,6 @@ pub mod pill_view;
 pub mod skins;
 pub mod style;
 pub mod tab;
+pub mod tabbub;
 pub mod view;
 pub mod widgets;

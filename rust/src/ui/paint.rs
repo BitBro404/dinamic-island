@@ -152,6 +152,147 @@ fn paint_bubbles(cr: &Context, w: f64, h: f64, vertical: bool, acts: &[Activity]
     }
 }
 
+/// Icono simbólico de `px` centrado en (cx, cy), del color `c`.
+fn icon_at(cr: &Context, name: &str, px: i32, c: (f64, f64, f64), cx: f64, cy: f64) {
+    use gtk::gdk::prelude::GdkContextExt;
+    use gtk::prelude::IconThemeExt;
+    let Some(theme) = gtk::IconTheme::default() else { return };
+    let name = crate::ui::widgets::icon_name(name);
+    let Some(info) = theme.lookup_icon(&name, px, gtk::IconLookupFlags::FORCE_SIZE) else { return };
+    let fg = gtk::gdk::RGBA::new(c.0, c.1, c.2, 1.0);
+    if let Ok((pb, _)) = info.load_symbolic(&fg, None, None, None) {
+        cr.set_source_pixbuf(&pb, (cx - pb.width() as f64 / 2.0).round(), (cy - pb.height() as f64 / 2.0).round());
+        let _ = cr.paint();
+    }
+}
+
+fn text_at(cr: &Context, t: &str, c: (f64, f64, f64), x: f64, cy: f64) {
+    cr.select_font_face("Sans", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+    cr.set_font_size(9.0);
+    cr.set_source_rgb(c.0, c.1, c.2);
+    cr.move_to(x, cy + 3.0);
+    let _ = cr.show_text(t);
+}
+
+/// Burbujas que cuelgan de la pestaña: muescas, gotas, cuentas, carpetas o puntos.
+fn paint_tab_bubbles(cr: &Context, style: &str, edge: &str, rects: &[crate::ui::tabbub::Rect], acts: &[Activity], skin: &Skin) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let (f, e, fg) = (skin.fill[0], skin.edge[1], rgb(skin.fg));
+    for (i, (&(x, y, rw, rh), a)) in rects.iter().zip(acts).enumerate() {
+        let accent = ring_color(a.accent.as_deref());
+        let color = if a.accent.is_some() { accent } else { fg };
+        // marco local: x a lo largo de la pestaña, y desde la pestaña hacia dentro
+        let vertical = matches!(edge, "left" | "right");
+        let (l, d) = if vertical { (rh, rw) } else { (rw, rh) };
+        let m = match edge {
+            "bottom" => gtk::cairo::Matrix::new(1.0, 0.0, 0.0, -1.0, x, y + rh),
+            "left" => gtk::cairo::Matrix::new(0.0, 1.0, 1.0, 0.0, x, y),
+            "right" => gtk::cairo::Matrix::new(0.0, 1.0, -1.0, 0.0, x + rw, y),
+            _ => gtk::cairo::Matrix::new(1.0, 0.0, 0.0, 1.0, x, y),
+        };
+        let _ = cr.save();
+        cr.transform(m);
+        let body = |cr: &Context| {
+            cr.set_source_rgba(f.0, f.1, f.2, skin.alpha);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(e.0, e.1, e.2, e.3);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        };
+        // centro del icono en el marco local
+        let (cu, cv) = match style {
+            "A" => {
+                let r = l / 2.0;
+                cr.move_to(0.0, -1.0);
+                cr.line_to(0.0, d - r);
+                cr.arc_negative(r, d - r, r, PI, 0.0);
+                cr.line_to(l, -1.0);
+                cr.close_path();
+                body(cr);
+                (l / 2.0, d - r)
+            }
+            "B" => {
+                let r = l / 2.0;
+                let cy = d - r;
+                cr.move_to(l / 2.0 - 3.0, -1.0);
+                cr.curve_to(l / 2.0 - 3.0, 3.0, 0.0, cy - r * 0.6, 0.0, cy);
+                cr.arc_negative(r, cy, r, PI, 0.0);
+                cr.curve_to(l, cy - r * 0.6, l / 2.0 + 3.0, 3.0, l / 2.0 + 3.0, -1.0);
+                cr.close_path();
+                body(cr);
+                (l / 2.0, cy)
+            }
+            "C" => {
+                let r = 10.0;
+                let cy = d - r - 1.0;
+                cr.set_source_rgba(fg.0, fg.1, fg.2, 0.45);
+                cr.set_line_width(1.2);
+                cr.move_to(l / 2.0, 0.0);
+                cr.line_to(l / 2.0, cy - r);
+                let _ = cr.stroke();
+                cr.arc(l / 2.0, cy, r, 0.0, TAU);
+                cr.set_source_rgba(f.0, f.1, f.2, skin.alpha);
+                let _ = cr.fill();
+                cr.set_line_width(2.0);
+                cr.set_source_rgb(accent.0, accent.1, accent.2);
+                match a.progress {
+                    Some(p) => cr.arc(l / 2.0, cy, r - 1.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * p.clamp(0.0, 1.0)),
+                    None => cr.arc(l / 2.0, cy, r - 1.0, 0.0, TAU),
+                }
+                let _ = cr.stroke();
+                (l / 2.0, cy)
+            }
+            "E" => {
+                cr.arc(l / 2.0, d / 2.0 + 1.0, 3.0, 0.0, TAU);
+                cr.set_source_rgb(color.0, color.1, color.2);
+                let _ = cr.fill();
+                (-1.0, -1.0)
+            }
+            _ => {
+                let r = 6.0;
+                cr.move_to(0.0, -1.0);
+                cr.line_to(0.0, d - r);
+                cr.arc_negative(r, d - r, r, PI, FRAC_PI_2);
+                cr.line_to(l - r, d);
+                cr.arc_negative(l - r, d - r, r, FRAC_PI_2, 0.0);
+                cr.line_to(l, -1.0);
+                cr.close_path();
+                body(cr);
+                (l / 2.0, d / 2.0)
+            }
+        };
+        let dev = cr.user_to_device(cu, cv);
+        let _ = cr.restore();
+        if style == "E" {
+            continue;
+        }
+        let Ok((cx, cy)) = cr.device_to_user(dev.0, dev.1) else { continue };
+        let icon = if a.art { "audio-x-generic-symbolic" } else { a.icon.as_deref().unwrap_or("dialog-information-symbolic") };
+        let text = crate::ui::tabbub::text_of(a);
+        if style == "D" {
+            // icono pegado a la pestaña (o a la izquierda) y el dato al lado
+            match (&text, edge) {
+                (Some(t), "right") => {
+                    let tw = t.chars().count() as f64 * 6.0;
+                    icon_at(cr, icon, 12, color, x + rw - 11.0, cy);
+                    text_at(cr, t, fg, x + rw - 20.0 - tw, cy);
+                }
+                (Some(t), _) => {
+                    icon_at(cr, icon, 12, color, x + 11.0, cy);
+                    text_at(cr, t, fg, x + 20.0, cy);
+                }
+                (None, _) => icon_at(cr, icon, 12, color, cx, cy),
+            }
+        } else if a.count.is_some() {
+            let t = text.unwrap_or_default();
+            text_at(cr, &t, fg, cx - t.chars().count() as f64 * 3.0, cy);
+        } else {
+            icon_at(cr, icon, if style == "B" { 10 } else { 12 }, color, cx, cy);
+        }
+        let _ = i;
+    }
+}
+
 /// Todo lo que hace falta para pintar una isla.
 pub struct Scene<'a> {
     /// Tamaño de la ventana, con el margen incluido.
@@ -178,28 +319,22 @@ pub fn paint(cr: &Context, s: &Scene) {
     let (pl, pt, pr, pb) = s.pad;
     let (mut w, mut h) = (s.size.0 - (pl + pr) as f64, s.size.1 - (pt + pb) as f64);
     cr.translate(pl as f64, pt as f64);
-    if matches!(s.view, "compact" | "tab") && !s.bubbles.is_empty() {
+    if s.view == "tab" {
+        // la raya conserva su grosor, pegada a su borde; las burbujas cuelgan hacia dentro
+        let edge = s.edge.unwrap_or(if s.vertical { "left" } else { "top" });
+        let (len, thick) = (crate::ui::style::TAB_LEN as f64, crate::ui::style::TAB_THICK as f64);
+        let style = crate::ui::tabbub::current();
+        let (tab, rects) = crate::ui::tabbub::place(style, edge, w, h, len, thick, s.bubbles);
+        paint_tab_bubbles(cr, style, edge, &rects, s.bubbles, s.skin);
+        cr.translate(tab.0, tab.1);
+        (w, h) = (tab.2, tab.3);
+    } else if s.view == "compact" && !s.bubbles.is_empty() {
         paint_bubbles(cr, w, h, s.vertical, s.bubbles, s.skin);
         let ext = bubble_extension(s.bubbles.len()) as f64;
         if s.vertical {
             h = (h - ext).max(1.0);
         } else {
             w = (w - ext).max(1.0);
-        }
-        if s.view == "tab" {
-            // la raya conserva su grosor, pegada a su borde
-            let t = crate::ui::style::TAB_THICK as f64;
-            if s.vertical {
-                if s.edge == Some("right") {
-                    cr.translate(w - t, 0.0);
-                }
-                w = t;
-            } else {
-                if s.edge == Some("bottom") {
-                    cr.translate(0.0, h - t);
-                }
-                h = t;
-            }
         }
     }
     let path = notch_path(s.edge, w, h);

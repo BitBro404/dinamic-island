@@ -75,6 +75,8 @@ pub struct RepoStatus {
     pub slug: Option<String>,
     pub merging: bool,
     pub conflict_files: Vec<String>,
+    /// Tipo de proyecto («Vite», «Rust»…).
+    pub kind: Option<String>,
 }
 
 /// Ruta con `~` resuelto y absoluta.

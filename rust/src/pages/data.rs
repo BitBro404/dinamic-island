@@ -258,6 +258,10 @@ pub struct DevInfo {
     /// Repo → «pull» | «push» en curso.
     pub syncing: Vec<(String, &'static str)>,
     pub gh: GhInfo,
+    /// Repo abierto en el motor de proyectos.
+    pub detail: Option<crate::dev::repo::RepoDetail>,
+    /// Carpetas comunes donde también se buscan repos.
+    pub auto_roots: Vec<String>,
     /// Demonio de Docker en marcha; None si no está instalado.
     pub dockerd: Option<bool>,
     /// Proyecto en el que estás trabajando.
@@ -331,6 +335,8 @@ pub struct LiveCtx {
     pub drives: Vec<Drive>,
     /// Estilo elegido y estado de cada función.
     pub style: String,
+    /// Estilo de las burbujas de la pestaña (A–E).
+    pub tab_bubbles: &'static str,
     pub features: Vec<(&'static str, bool)>,
     pub weather: WeatherInfo,
     pub fx: FxInfo,

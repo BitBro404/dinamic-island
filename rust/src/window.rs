@@ -478,6 +478,10 @@ impl IslandWindow {
         }, ()));
         inner.panel.on_cmd(con!(|i, cmd| match cmd {
             Cmd::Go(page) => i.open(page),
+            Cmd::RepoOpen(path) => {
+                i.open("repo");
+                i.send(Ui::Cmd(Cmd::RepoOpen(path)));
+            }
             _ => {
                 if cmd.closes() {
                     i.set_hover(false);
@@ -503,7 +507,14 @@ impl IslandWindow {
             s.placement.reset();
             i.view.set_pad(pad);
         }
-        let (w, h) = frame_size(name, base, i.vertical.get(), s.bubbles.len());
+        let (w, h) = if name == "tab" {
+            // las burbujas cuelgan de la pestaña hacia dentro, en el estilo elegido
+            let (len, thick) = (style::TAB_LEN as f64, style::TAB_THICK as f64);
+            let (w, h) = crate::ui::tabbub::size(crate::ui::tabbub::current(), &edge, len, thick, &s.bubbles);
+            (w.ceil() as i32, h.ceil() as i32)
+        } else {
+            frame_size(name, base, i.vertical.get(), s.bubbles.len())
+        };
         if s.view_name != name {
             let grow = h as f64 > s.spring.cur[1] + 4.0 || w as f64 > s.spring.cur[0] + 40.0;
             if grow {
@@ -607,9 +618,9 @@ impl IslandWindow {
             "tab" => {
                 let (l, t) = (style::TAB_LEN, style::TAB_THICK);
                 let size = if i.vertical.get() { (t, l) } else { (l, t) };
-                // las mismas burbujas que en reposo, cada una con su icono
+                // las mismas burbujas que en reposo; las pinta Cairo colgando de la pestaña
                 let slots = bubble_slots(&acts, &BTreeSet::new(), style::BUB_MAX, core.is_feature("bub_more"));
-                i.view.bubbles.set_activities(&slots, core.services.art.as_ref());
+                i.view.bubbles.set_activities(&[], None);
                 i.view.set_tab_size(size.0, size.1);
                 i.state.borrow_mut().bubbles = slots;
                 self.show_view("tab", size);
@@ -869,6 +880,12 @@ impl Inner {
         let (size, gap) = (style::BUB as f64, style::BUB_GAP as f64);
         let (x, y) = (x - s.pad.0 as f64, y - s.pad.1 as f64);
         let [w, h] = s.spring.cur;
+        if s.view_name == "tab" {
+            let (len, thick) = (style::TAB_LEN as f64, style::TAB_THICK as f64);
+            let (_, rects) = crate::ui::tabbub::place(crate::ui::tabbub::current(), &self.edge(), w, h, len, thick, &s.bubbles);
+            // los puntos (E) son diminutos: se acepta un margen alrededor
+            return rects.iter().position(|(bx, by, bw, bh)| (bx - 3.0..=bx + bw + 3.0).contains(&x) && (by - 3.0..=by + bh + 3.0).contains(&y));
+        }
         bubble_rects(s.bubbles.len(), w, h, self.vertical.get(), size, gap)
             .into_iter()
             .position(|(bx, by)| {
@@ -1255,6 +1272,11 @@ impl Islands {
                 win.update(&mut self.core.borrow_mut());
                 self.refresh_quick();
             }
+            Ui::Cmd(Cmd::TabBubbles(key)) => {
+                self.config.extra.insert("tab_bubbles".into(), key.into());
+                self.save_config();
+                self.apply_skin();
+            }
             Ui::Cmd(Cmd::Style(key)) => {
                 self.config.extra.insert("style".into(), key.into());
                 self.save_config();
@@ -1321,6 +1343,7 @@ impl Islands {
     fn apply_skin(&self) {
         let dark = self.settings.as_ref().is_some_and(|s| s.string("color-scheme") == "prefer-dark");
         skins::apply(skin_for(self.config.style(), dark));
+        crate::ui::tabbub::set(self.config.extra.get("tab_bubbles").and_then(|v| v.as_str()).unwrap_or(crate::ui::tabbub::DEFAULT));
         self.update_all();
         for win in self.windows.values() {
             win.inner.win.queue_draw();
