@@ -474,6 +474,7 @@ impl Runtime {
             (30_000, |rt: &mut Self| rt.refresh_deploys(false)),
             (30_000, |rt: &mut Self| rt.refresh_ci(false)),
             (memrelief::EVERY_MS, Self::step_relief),
+            (10_000, Self::find_context),
         ] {
             let weak = Rc::downgrade(me);
             let mut p = Poller::glib(move || {
@@ -582,6 +583,15 @@ impl Runtime {
     }
 
     pub fn add_clipboard(&mut self, texto: &str) -> bool {
+        // se analiza también lo que no entra al historial (un JWT); solo queda el resultado
+        let dev = if self.core.borrow().is_feature("devclip") { clip_inspect(texto) } else { Vec::new() };
+        {
+            let mut core = self.core.borrow_mut();
+            if core.services.clip_dev != dev {
+                core.services.clip_dev = dev;
+                core.changed("clipboard");
+            }
+        }
         if self.history.add(texto) {
             let items = self.history.items().to_vec();
             self.core.borrow_mut().set_clipboard(items);
@@ -1154,6 +1164,7 @@ impl Runtime {
             }
             "agent_wait" => self.step_wait(),
             "servers" | "ports" | "containers" => self.scan_servers(false),
+            "context" => self.find_context(),
             "git" => self.scan_git(false),
             "github" => self.refresh_github(),
             "deploys" => self.refresh_deploys(true),
@@ -1830,6 +1841,21 @@ impl Runtime {
     }
 }
 
+/// Portapapeles dev con fechas en hora local: «lun 21 dic 2026, 10:00:00 (UTC-05)».
+fn clip_inspect(text: &str) -> Vec<crate::services::devclip::Out> {
+    let date = |ts: f64| {
+        glib::DateTime::from_unix_local(ts as i64)
+            .and_then(|d| d.format("%a %-d %b %Y, %H:%M:%S (UTC%:z)"))
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    };
+    let iso = |s: &str| {
+        let local = glib::TimeZone::local();
+        glib::DateTime::from_iso8601(s, Some(&local)).ok().map(|d| d.to_unix() as f64)
+    };
+    crate::services::devclip::inspect(text, &date, &iso)
+}
+
 /// Copia con `wl-copy`: el texto va por la entrada estándar, no en los argumentos.
 fn copy_text(text: String) {
     gio::spawn_blocking(move || {
@@ -1890,6 +1916,8 @@ struct Git {
     ahead_warned: std::collections::HashSet<String>,
     msg: Option<(String, &'static str)>,
     syncing: std::collections::BTreeMap<String, &'static str>,
+    /// Repo con actividad más reciente (cambio de contexto).
+    active: Option<String>,
 }
 
 const AHEAD_GRACE: f64 = 15.0 * 60.0;
@@ -1898,6 +1926,8 @@ const FETCH_EVERY: f64 = 5.0 * 60.0;
 fn git_out(repo: &str, args: &[&str], timeout_fetch: bool) -> Option<String> {
     let env = gw::auth_env(None, false);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut env = env;
+    env.push(("GIT_OPTIONAL_LOCKS", "0")); // leer sin reescribir el index: su fecha dice cuándo trabajaste
     let mut argv = vec!["-C", repo];
     argv.extend_from_slice(args);
     let _ = timeout_fetch; // shortcut: sin tope de tiempo propio; `GIT_SSH_COMMAND` ya corta a los 8 s
@@ -2338,6 +2368,7 @@ impl Runtime {
             syncing: self.git.syncing.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             gh: self.gh_info(),
             ports: self.sv.ports.clone(),
+            context: self.git.active.as_deref().and_then(|p| crate::dev::context::context(&self.git.repos, p, &self.gh.mine)),
             ci: {
                 let mut v: Vec<ci::Item> = self.ci.items.values().flatten().cloned().collect();
                 v.sort_by(|a, b| (&a.slug, &a.branch).cmp(&(&b.slug, &b.branch)));
@@ -2832,6 +2863,36 @@ impl Runtime {
                     }
                 });
             }
+        }
+    }
+
+    /// Repo vigilado con actividad más reciente: sesión de Claude en su carpeta o cambio de git.
+    fn find_context(&mut self) {
+        let active = if self.core.borrow().is_feature("context") {
+            let claude = glib::home_dir().join(".claude/projects");
+            let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            self.git
+                .repos
+                .iter()
+                .filter(|r| r.error.is_none())
+                .filter_map(|r| {
+                    let git = Path::new(&r.path).join(".git");
+                    let sessions = std::fs::read_dir(claude.join(crate::dev::context::claude_dir(&r.path)))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|e| mtime(&e.path()));
+                    let t = [git.join("index"), git.join("logs/HEAD")].iter().filter_map(|p| mtime(p)).chain(sessions).max()?;
+                    Some((t, r.path.clone()))
+                })
+                .max()
+                .map(|(_, p)| p)
+        } else {
+            None
+        };
+        if self.git.active != active {
+            self.git.active = active;
+            self.publish_dev();
         }
     }
 

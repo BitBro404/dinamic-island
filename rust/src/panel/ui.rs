@@ -56,6 +56,8 @@ pub struct HomeView {
     privacy: Label,
     weather: gtk::Button,
     dev: gtk::Box,
+    /// Proyecto en el que trabajas: botón con nombre, rama, cambios y PR.
+    context: (gtk::Button, Label, Label),
     dev_buttons: Vec<(&'static str, gtk::Button)>,
     badge: Label,
     weather_icon: WeatherIcon,
@@ -222,7 +224,21 @@ impl HomeView {
             dev_buttons.push((key, b));
         }
         dev.pack_start(&line, false, false, 0);
+        let ctx_btn = button("row", None, Some("Proyecto en el que trabajas: abre Proyectos"));
+        let ctx_box = gtk::Box::new(Orientation::Horizontal, 8);
+        ctx_box.pack_start(&icon_image("emblem-shared-symbolic", 16), false, false, 0);
+        let ctx_name = label("", Some("subtitle"));
+        let ctx_sub = label("", Some("dim small"));
+        ctx_box.pack_start(&ctx_name, false, false, 0);
+        ctx_box.pack_start(&ctx_sub, true, true, 0);
+        ctx_btn.add(&ctx_box);
+        {
+            let cb = cmd.clone();
+            ctx_btn.connect_clicked(move |_| (cb.borrow())(Cmd::Go("projects")));
+        }
+        dev.pack_start(&ctx_btn, false, false, 0);
         dev.show_all();
+        ctx_btn.set_no_show_all(true);
         dev.set_no_show_all(true);
         for (_, b) in &dev_buttons {
             b.set_no_show_all(true);
@@ -230,6 +246,7 @@ impl HomeView {
         root.pack_start(&dev, false, false, 0);
         Self {
             dev,
+            context: (ctx_btn, ctx_name, ctx_sub),
             dev_buttons,
             badge,
             root,
@@ -334,7 +351,14 @@ impl HomeView {
         for (key, b) in &self.dev_buttons {
             b.set_visible(on(key));
         }
-        self.dev.set_visible(self.dev_buttons.iter().any(|(k, _)| on(k)));
+        let ctx = c.dev.context.as_ref().filter(|_| on("context"));
+        if let Some(x) = ctx {
+            self.context.1.set_text(&x.name);
+            self.context.2.set_text(&crate::dev::context::summary(x));
+            self.context.0.set_tooltip_text(Some(&x.path));
+        }
+        self.context.0.set_visible(ctx.is_some());
+        self.dev.set_visible(ctx.is_some() || self.dev_buttons.iter().any(|(k, _)| on(k)));
         if let Some(w) = &c.weather.data {
             self.weather_text.set_text(&s.weather);
             self.weather_icon.set_kind(&w.kind);

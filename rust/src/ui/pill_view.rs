@@ -126,6 +126,8 @@ pub struct BubbleBar {
     icons: Vec<Image>,
     arts: Vec<Art>,
     counts: Vec<Label>,
+    /// Icono pequeño con un texto debajo (el % de un agente).
+    badges: Vec<(Image, Label)>,
     click: BubbleClick,
     vertical: Cell<bool>,
 }
@@ -141,6 +143,7 @@ impl BubbleBar {
             icons: Vec::new(),
             arts: Vec::new(),
             counts: Vec::new(),
+            badges: Vec::new(),
             click,
             vertical: Cell::new(false),
         };
@@ -158,6 +161,16 @@ impl BubbleBar {
             st.add_named(&img, "icon");
             st.add_named(&art.area, "art");
             st.add_named(&count, "count");
+            let b_img = Image::new();
+            b_img.set_pixel_size(14);
+            let b_txt = Label::new(None);
+            b_txt.style_context().add_class("bub-pct");
+            let b_box = GBox::new(Orientation::Vertical, 0);
+            b_box.set_valign(Align::Center);
+            b_box.pack_start(&b_img, false, false, 0);
+            b_box.pack_start(&b_txt, false, false, 0);
+            b_box.show_all();
+            st.add_named(&b_box, "badge");
             for w in [
                 img.upcast_ref::<Widget>().clone(),
                 art.area.clone().upcast(),
@@ -179,6 +192,7 @@ impl BubbleBar {
             me.icons.push(img);
             me.arts.push(art);
             me.counts.push(count);
+            me.badges.push((b_img, b_txt));
         }
         me
     }
@@ -213,8 +227,14 @@ impl BubbleBar {
             }
             let a = &acts[i];
             if let Some(t) = &a.badge {
-                self.counts[i].set_text(t);
-                st.set_visible_child_name("count");
+                // icono y texto: se sabe de quién es y cuánto lleva
+                let (img, txt) = &self.badges[i];
+                let name = a.icon.as_deref().unwrap_or("dialog-information-symbolic");
+                img.set_from_icon_name(Some(&crate::ui::widgets::icon_name(name)), gtk::IconSize::Menu);
+                img.set_pixel_size(14);
+                set_accent(img, a.accent.as_deref());
+                txt.set_text(t);
+                st.set_visible_child_name("badge");
             } else if let Some(n) = a.count {
                 self.counts[i].set_text(&format!("+{n}"));
                 st.set_visible_child_name("count");

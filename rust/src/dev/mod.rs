@@ -5,6 +5,7 @@
 //! los parseos, las reglas y las comprobaciones de seguridad.
 
 pub mod ci;
+pub mod context;
 pub mod deploys;
 pub mod devnews;
 pub mod fmt;

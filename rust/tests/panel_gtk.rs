@@ -154,7 +154,7 @@ fn paginas_de_herramientas() {
     c.dev.gh.state = "ok";
     c.dev.gh.updated = Some(1.0);
     c.dev.gh.accounts = vec!["a".into(), "b".into()];
-    c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()) }];
+    c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()), head: String::new() }];
     c.dev.gh.mine = c.dev.gh.review.clone();
     for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "github", "ms", "presence", "notifs", "record"] {
         assert_eq!(p.go(page), page);

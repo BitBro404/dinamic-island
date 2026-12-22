@@ -264,6 +264,16 @@ pub static FEATURES: &[Feature] = &[
         desc: "Aviso si un contenedor se reinicia sin parar y botón para ver sus logs en la terminal",
     },
     Feature {
+        key: "context",
+        title: "Cambio de contexto",
+        desc: "En Inicio, el proyecto en el que trabajas (por tu sesión de Claude o tus cambios de git): rama, cambios sin commit y su PR",
+    },
+    Feature {
+        key: "devclip",
+        title: "Portapapeles dev",
+        desc: "En Copias: formatear JSON, ver el contenido de un JWT, Base64 a texto y fechas ⇄ epoch con lo último copiado. Todo local",
+    },
+    Feature {
         key: "ci",
         title: "CI en vivo",
         desc: "Checks de GitHub de la rama actual de tus proyectos; si falla, avisa con el paso que falló",

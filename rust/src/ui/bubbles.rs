@@ -103,17 +103,6 @@ fn act(key: &str, label: &str, icon: &str, accent: &str, page: &str, tip: String
     }
 }
 
-/// Burbujas que se ven también con la isla escondida en pestaña: agentes con su % de sesión escrito.
-pub fn tab_bubbles(acts: &[Activity]) -> Vec<Activity> {
-    acts.iter()
-        .filter(|a| a.key.starts_with("agent-"))
-        .filter_map(|a| {
-            let p = a.progress?;
-            Some(Activity { badge: Some(format!("{:.0}%", p * 100.0)), ..a.clone() })
-        })
-        .collect()
-}
-
 /// Actividades en curso, de más a menos importante (`activities` de `ui/bubbles.py`).
 /// `wall` es la hora (epoch) y `timer_left` lo que le queda al temporizador.
 pub fn activities(c: &CoreState, wall: f64, timer_left: Option<f64>) -> Vec<Activity> {
@@ -216,6 +205,7 @@ pub fn activities(c: &CoreState, wall: f64, timer_left: Option<f64>) -> Vec<Acti
         let mut a = act(&format!("agent-{key}"), name, icon, accent.unwrap_or(""), "agents", tip);
         a.accent = accent.map(String::from);
         a.progress = used.map(|u| u / 100.0);
+        a.badge = used.map(|u| format!("{u:.0}%"));
         acts.push(a);
     }
     acts

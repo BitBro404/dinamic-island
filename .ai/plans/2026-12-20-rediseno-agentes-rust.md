@@ -105,7 +105,7 @@ Cada función aprobada lleva su interruptor en la página de funciones que ya ex
 6. **Cambio de contexto**: rama, cambios sin commit y PR del proyecto enfocado.
 7. **Portapapeles dev**: formatear JSON, decodificar JWT/Base64, convertir timestamps, todo local.
 
-**Hechas 1, 2 y 3 (2026-12-20); 4 y 5 (2026-12-21)**; 6 y 7 sin empezar.
+**Hechas 1, 2 y 3 (2026-12-20); 4 a 7 (2026-12-21)**.
 
 ### 5.4 Puertos y 5.5 Contenedores (en Rust, 2026-12-21)
 
@@ -120,6 +120,16 @@ detener) y avisos de arranque/caída. Falta y se hace aquí:
 - Pruebas: parseo de `ss` para puertos, detección de reinicios, argv de logs con nombres validados.
 - Validadas por el usuario el 2026-12-21.
 - Límite: en este equipo Docker da «permission denied» (usuario fuera del grupo `docker`): contenedores solo con pruebas.
+
+### 5.6 Cambio de contexto y 5.7 Portapapeles dev (2026-12-21), validados por el usuario
+
+- [x] 5.6 `context`: línea en la sección DEV de Inicio con el repo vigilado de actividad más reciente (sesión de
+      Claude en su carpeta de `~/.claude/projects` o fecha de `.git/index` / `.git/logs/HEAD`), rama, cambios, ↑↓ y su
+      PR (por `headRefName`). git se lee con `GIT_OPTIONAL_LOCKS=0` para no falsear esa fecha. No usa la ventana
+      enfocada (Wayland no la expone sin un script de KWin).
+- [x] 5.7 `devclip`: en Copias, «DEV · lo último copiado»: JSON formateado/compacto, JWT (cabecera, contenido y
+      fechas; nunca la firma), Base64 a texto, epoch ⇄ fecha. Se guarda el resultado, no el texto.
+- Burbujas: la pestaña muestra las mismas burbujas que el reposo; la de un agente lleva su icono y el % debajo.
 
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.

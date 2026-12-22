@@ -247,11 +247,3 @@ fn segundos_en_espanol() {
     assert_eq!(fmt_secs(65.2), "1:05");
     assert_eq!(fmt_secs(3661.0), "1:01:01");
 }
-
-#[test]
-fn pestana_solo_con_agentes_que_tienen_cuota() {
-    use isla_dinamica::ui::bubbles::{tab_bubbles, Activity};
-    let a = |key: &str, p: Option<f64>| Activity { key: key.into(), progress: p, ..Default::default() };
-    let t = tab_bubbles(&[a("media", Some(0.5)), a("agent-claude", Some(0.134)), a("agent-codex", None)]);
-    assert_eq!(t.iter().map(|x| (x.key.as_str(), x.badge.as_deref())).collect::<Vec<_>>(), [("agent-claude", Some("13%"))]);
-}

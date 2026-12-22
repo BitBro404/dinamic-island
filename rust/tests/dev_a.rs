@@ -164,6 +164,7 @@ fn github_describe_texto_y_color() {
         merged: None,
         review: Some("APPROVED".into()),
         ci: Some("SUCCESS".into()),
+        head: String::new(),
     };
     assert_eq!(
         describe(&base, true, NOW),
@@ -213,6 +214,7 @@ fn github_acciones_no_llevan_token_en_argv() {
         merged: None,
         review: None,
         ci: None,
+        head: String::new(),
     };
     let token = "ghp_secreto_123456";
     let cases = [

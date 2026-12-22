@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::fmt::{ago_long, iso_ts};
 use super::ghaccounts::token_env;
 
-const FIELDS: &str = "... on PullRequest { id number title url isDraft updatedAt mergedAt reviewDecision repository { nameWithOwner } \
+const FIELDS: &str = "... on PullRequest { id number title url isDraft updatedAt mergedAt reviewDecision headRefName repository { nameWithOwner } \
                       author { login } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub struct Pr {
     pub merged: Option<i64>,
     pub review: Option<String>,
     pub ci: Option<String>,
+    /// Rama de la PR.
+    pub head: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +203,7 @@ pub fn parse_pr(node: &Value, now: i64) -> Option<Pr> {
         merged: text(node.get("mergedAt")).map(|s| iso_ts(Some(s), now)),
         review: text(node.get("reviewDecision")).map(str::to_string),
         ci,
+        head: text(node.get("headRefName")).unwrap_or("").to_string(),
     })
 }
 
