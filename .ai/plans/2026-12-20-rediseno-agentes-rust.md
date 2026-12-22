@@ -141,6 +141,16 @@ detener) y avisos de arranque/caída. Falta y se hace aquí:
 - [x] `hosts`: lista `watch_hosts` en la config (máx. 20): HTTP(S) `HEAD` (5xx = caído), TCP o `ping`, cada 60 s y en
       paralelo. Caído tras 2 fallos seguidos; avisa al caer y al volver.
 
+### 7. Servidores rehechos (2026-12-21), validado por el usuario
+
+- [x] Desplegables: DESARROLLO (en marcha + detenidos, abierto), SISTEMA (otros puertos, cerrado), DOCKER. Recuerdan
+      si los abriste o cerraste.
+- [x] Cada servidor se despliega: carpeta, orden y botones grandes como los de Energía (Abrir, Reiniciar, Detener /
+      Iniciar, Olvidar); los que paran piden un segundo clic.
+- [x] Detenidos: si su puerto está ocupado, quién lo usa y cuál le tocaría (`next_free`, el siguiente libre, como Vite).
+- [x] Docker: suspender/reanudar el demonio (`systemctl stop|start docker.socket docker.service`; la contraseña la
+      pide polkit en su ventana).
+
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 

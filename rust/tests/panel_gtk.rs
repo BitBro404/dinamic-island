@@ -95,6 +95,15 @@ fn botones(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
     }
 }
 
+fn textos(w: &gtk::Widget, out: &mut Vec<String>) {
+    if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        out.push(l.text().to_string());
+    }
+    if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|x| textos(x, out));
+    }
+}
+
 /// Apagar pide un segundo clic, y cambiar de página lo cancela.
 fn apagar_pide_confirmacion() {
     let p = Panel::new();
@@ -161,6 +170,23 @@ fn paginas_de_herramientas() {
         p.render(&ctx());
         p.render(&c);
     }
+    // Servidores: desplegables, botones grandes, Docker y el puerto que le tocaría al detenido
+    c.dev.dockerd = Some(true);
+    c.dev.ports = vec![isla_dinamica::dev::servers::Port { port: 631, comm: Some("cupsd".into()), pid: None, public: false }];
+    c.dev.stopped = vec![(0, isla_dinamica::dev::servers::Recent { name: "web".into(), port: Some(5173), cwd: Some("/p/web".into()), argv: vec!["npm".into()], ..Default::default() })];
+    p.go("servers");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
+    for t in ["Suspender", "Iniciar", "Detener", "Reiniciar", "Olvidar"] {
+        assert!(tips.iter().any(|x| x == t), "falta el botón {t}: {tips:?}");
+    }
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.contains("le tocaría el :5174")), "{l:?}");
+    assert!(l.iter().any(|t| t.starts_with("SISTEMA · 1")), "{l:?}");
+
     // con datos, Copias tiene la fila y su botón de quitar
     p.go("clip");
     p.render(&c);

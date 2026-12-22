@@ -603,6 +603,24 @@ pub fn docker_argv(verb: &str, names: &[String]) -> Option<Vec<String>> {
     Some(argv)
 }
 
+/// Puerto que tomaría un servidor que pide `want`: el mismo si está libre, si no el siguiente libre
+/// (lo que hacen Vite, Next o webpack-dev-server; Django o Flask fallarían).
+pub fn next_free(want: u16, busy: &BTreeSet<u16>) -> u16 {
+    (want..=u16::MAX).find(|p| !busy.contains(p)).unwrap_or(want)
+}
+
+/// `systemctl show -p LoadState -p ActiveState docker.service`: None si Docker no está instalado.
+pub fn dockerd_state(text: &str) -> Option<bool> {
+    let get = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(k));
+    (get("LoadState=")? == "loaded").then(|| get("ActiveState=") == Some("active"))
+}
+
+/// Suspender o reanudar Docker. Con el socket: si no, la primera orden `docker` lo despierta.
+/// Como usuario normal, systemctl pide la contraseña con la ventana de polkit del escritorio.
+pub fn dockerd_argv(on: bool) -> [&'static str; 4] {
+    ["systemctl", if on { "start" } else { "stop" }, "docker.socket", "docker.service"]
+}
+
 /// Texto del aviso de escaneo manual.
 pub fn scan_hint(found: Option<usize>) -> String {
     match found {
@@ -891,6 +909,17 @@ mod tests {
         );
         assert!(valid_container_name("web_1"));
         assert!(!valid_container_name("-v"));
+    }
+
+    #[test]
+    fn puerto_siguiente_y_docker() {
+        let busy: BTreeSet<u16> = [5173, 5174, 8000].into();
+        assert_eq!(next_free(5173, &busy), 5175);
+        assert_eq!(next_free(3000, &busy), 3000);
+        assert_eq!(dockerd_state("LoadState=loaded\nActiveState=inactive\n"), Some(false));
+        assert_eq!(dockerd_state("LoadState=loaded\nActiveState=active"), Some(true));
+        assert_eq!(dockerd_state("LoadState=not-found\nActiveState=inactive"), None);
+        assert_eq!(dockerd_argv(false), ["systemctl", "stop", "docker.socket", "docker.service"]);
     }
 
     #[test]
