@@ -286,6 +286,17 @@ pub struct GhInfo {
     pub busy: Vec<String>,
 }
 
+/// Sistemas: servicios caídos, discos y hosts vigilados.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpsInfo {
+    pub failed: Vec<crate::services::ops::Failed>,
+    pub disks: Vec<crate::services::ops::Disk>,
+    /// Carpetas que más ocupan, medidas cuando un disco pasó del 90 %.
+    pub heavy: Vec<(String, u64)>,
+    pub hosts: Vec<crate::services::ops::Host>,
+    pub hint: String,
+}
+
 /// Lo que publican los servicios de herramientas para sus páginas.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolsInfo {
@@ -312,6 +323,7 @@ pub struct LiveCtx {
     pub modes: Modes,
     pub net: NetInfo,
     pub sys: SysInfo,
+    pub ops: OpsInfo,
     pub privacy: PrivacyInfo,
     pub downloads: DownloadsInfo,
     pub drives: Vec<Drive>,

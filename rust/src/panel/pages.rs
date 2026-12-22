@@ -27,9 +27,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 26] = [
+const READY: [&str; 29] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -529,6 +529,9 @@ struct SystemView {
     temp: Meter,
     top: List<Vec<(String, String, String)>>,
     state: RefCell<SystemState>,
+    cmd: OnCmd,
+    ops: List<(crate::pages::data::OpsInfo, [bool; 3])>,
+    host_entry: gtk::Entry,
 }
 
 impl SystemView {
@@ -541,6 +544,22 @@ impl SystemView {
         frame.add(&label(SYSTEM_SECTION, Some("section")));
         let top = List::new(4);
         frame.add(&top.area);
+        let ops = List::new(2);
+        frame.add(&scroller(&ops.area, 260));
+        let host_entry = gtk::Entry::new();
+        host_entry.set_placeholder_text(Some("Vigilar: https://api.x.com, db.local:5432 o una IP"));
+        {
+            let cmd = cmd.clone();
+            host_entry.connect_activate(move |e| {
+                let t = e.text().trim().to_string();
+                if !t.is_empty() {
+                    send(&cmd, Cmd::HostAdd(t));
+                    e.set_text("");
+                }
+            });
+        }
+        host_entry.set_no_show_all(true);
+        frame.add(&host_entry);
         frame.add(&foot(&[cmd_button("chip", "Monitor del sistema", cmd, Cmd::Monitor)]));
         Self {
             frame,
@@ -549,6 +568,9 @@ impl SystemView {
             temp,
             top,
             state: RefCell::default(),
+            cmd: cmd.clone(),
+            ops,
+            host_entry,
         }
     }
 }
@@ -569,6 +591,55 @@ impl View for SystemView {
             meter.sub.set_text(sub);
             meter.spark.set_values(series.clone(), None, None);
         }
+        let on = |k: &str| c.features.iter().any(|(f, v)| *f == k && *v);
+        let flags = [on("units"), on("disk"), on("hosts")];
+        self.host_entry.set_visible(flags[2]);
+        self.ops.fill((c.ops.clone(), flags), |(o, f), add| {
+            if f[0] && !o.failed.is_empty() {
+                add(label("SERVICIOS CAÍDOS", Some("section")).upcast_ref());
+                for u in &o.failed {
+                    let b = gtk::Box::new(Orientation::Horizontal, 4);
+                    b.pack_start(&icon_button("utilities-terminal-symbolic", "Ver logs", &self.cmd, Cmd::UnitLogs(u.unit.clone(), u.user)), false, false, 0);
+                    let tip = if u.user { "Reiniciar" } else { "Reiniciar (sudo te pide la contraseña en la terminal)" };
+                    b.pack_start(&icon_button("view-refresh-symbolic", tip, &self.cmd, Cmd::UnitRestart(u.unit.clone(), u.user)), false, false, 0);
+                    let name = u.unit.replace("\\x2d", "-");
+                    let sub = format!("{} · {}", if u.user { "tuyo" } else { "del sistema" }, u.desc);
+                    add(row("dialog-error-symbolic", name.trim_end_matches(".service"), &sub, Some("red"), None, Some(b.upcast_ref())).upcast_ref());
+                }
+            }
+            if f[1] && !o.disks.is_empty() {
+                add(label("DISCOS", Some("section")).upcast_ref());
+                for d in &o.disks {
+                    let sub = format!("{:.0} % usado · quedan {}", d.used_pct, crate::fmt::fmt_size(d.avail));
+                    let accent = if d.used_pct >= 90.0 { Some("red") } else if d.used_pct >= 80.0 { Some("orange") } else { None };
+                    add(row("drive-harddisk-symbolic", &d.mount, &sub, accent, None, None).upcast_ref());
+                }
+                if !o.heavy.is_empty() {
+                    let big: Vec<String> = o.heavy.iter().take(4).map(|(n, b)| format!("{n} {}", crate::fmt::fmt_size(*b))).collect();
+                    let l = label(&format!("Lo que más ocupa: {}", big.join(", ")), Some("dim small"));
+                    l.set_line_wrap(true);
+                    add(l.upcast_ref());
+                }
+            }
+            if f[2] {
+                add(label("HOSTS VIGILADOS", Some("section")).upcast_ref());
+                for h in &o.hosts {
+                    let rm = icon_button("window-close-symbolic", "Dejar de vigilar", &self.cmd, Cmd::HostDel(h.name.clone()));
+                    let (sub, accent) = match (&h.ms, &h.error) {
+                        _ if !h.checked => ("Comprobando…".to_string(), None),
+                        (Some(ms), _) => (format!("responde · {ms:.0} ms"), Some("green")),
+                        (None, e) => (format!("no responde · {}", e.as_deref().unwrap_or("")), Some(if h.down { "red" } else { "orange" })),
+                    };
+                    add(row("network-server-symbolic", &h.name, &sub, accent, None, Some(rm.upcast_ref())).upcast_ref());
+                }
+                if o.hosts.is_empty() {
+                    add(&empty("Escribe abajo una web, host:puerto o IP"));
+                }
+                if !o.hint.is_empty() {
+                    add(label(&o.hint, Some("dim small")).upcast_ref());
+                }
+            }
+        });
         let busy = m.cpu_series.last().is_some_and(|v| *v > 90.0);
         set_accent(&self.cpu.value, busy.then_some("red"));
         let hot = match m.temp_series.last() {

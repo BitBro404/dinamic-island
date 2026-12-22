@@ -83,6 +83,8 @@ pub struct Config {
     pub github_account: Option<String>,
     pub account_folders: BTreeMap<String, Vec<String>>,
     pub git_ignored: Vec<String>,
+    /// Hosts vigilados: «https://…», «host:puerto» o «host».
+    pub watch_hosts: Vec<String>,
     pub servers_recent: Vec<Value>,
     pub pomodoro: Pomodoro,
     pub presence: Presence,
@@ -101,6 +103,7 @@ impl Default for Config {
             github_account: None,
             account_folders: BTreeMap::new(),
             git_ignored: Vec::new(),
+            watch_hosts: Vec::new(),
             servers_recent: Vec::new(),
             pomodoro: Pomodoro::default(),
             presence: Presence::default(),
@@ -181,6 +184,15 @@ impl Config {
                 .iter()
                 .filter_map(Value::as_str)
                 .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(Value::Array(v)) = obj.get("watch_hosts") {
+            c.watch_hosts = v
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| crate::services::ops::parse_target(s).is_some())
+                .take(20)
                 .map(str::to_string)
                 .collect();
         }
@@ -302,6 +314,7 @@ const CONOCIDAS: &[&str] = &[
     "github_account",
     "account_folders",
     "git_ignored",
+    "watch_hosts",
     "servers_recent",
     "pomodoro",
     "presence",

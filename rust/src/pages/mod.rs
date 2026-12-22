@@ -264,6 +264,21 @@ pub static FEATURES: &[Feature] = &[
         desc: "Aviso si un contenedor se reinicia sin parar y botón para ver sus logs en la terminal",
     },
     Feature {
+        key: "units",
+        title: "Servicios caídos",
+        desc: "En Sistema, las unidades systemd fallidas (del sistema y tuyas) con sus logs y un botón para reiniciarlas. Avisa cuando falla una",
+    },
+    Feature {
+        key: "disk",
+        title: "Disco",
+        desc: "En Sistema, cuánto ocupa cada disco. Avisa al pasar del 90 % con las carpetas que más ocupan",
+    },
+    Feature {
+        key: "hosts",
+        title: "Hosts vigilados",
+        desc: "En Sistema, tus webs, puertos o equipos (HTTP, TCP o ping) cada minuto con su latencia. Avisa si se caen y cuando vuelven",
+    },
+    Feature {
         key: "context",
         title: "Cambio de contexto",
         desc: "En Inicio, el proyecto en el que trabajas (por tu sesión de Claude o tus cambios de git): rama, cambios sin commit y su PR",

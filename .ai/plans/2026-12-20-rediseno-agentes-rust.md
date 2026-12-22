@@ -131,6 +131,16 @@ detener) y avisos de arranque/caída. Falta y se hace aquí:
       fechas; nunca la firma), Base64 a texto, epoch ⇄ fecha. Se guarda el resultado, no el texto.
 - Burbujas: la pestaña muestra las mismas burbujas que el reposo; la de un agente lleva su icono y el % debajo.
 
+### 6. Sistemas (2026-12-21), validado por el usuario
+
+- [x] `units`: unidades systemd `failed` (sistema y usuario) en Sistema, con logs (`journalctl -f` en la terminal) y
+      reinicio: las de usuario directo; las del sistema en la terminal con `sudo` (la contraseña la escribe el usuario).
+      Avisa solo de las que fallan con la isla ya abierta. Cada 60 s.
+- [x] `disk`: `df -P -k` cada 5 min (sin `/dev/loop` de snaps). Aviso al pasar del 90 %, una vez; se rearma bajo el 85 %.
+      Mide con `du` las carpetas típicas de `~` solo cuando avisa.
+- [x] `hosts`: lista `watch_hosts` en la config (máx. 20): HTTP(S) `HEAD` (5xx = caído), TCP o `ping`, cada 60 s y en
+      paralelo. Caído tras 2 fallos seguidos; avisa al caer y al volver.
+
 
 Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte; 4–6 los amplían.
 

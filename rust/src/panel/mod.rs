@@ -57,6 +57,11 @@ pub enum Cmd {
     PortKill(u16),
     /// Abre la terminal con los logs de un grupo Docker.
     DockerLogs(String),
+    /// Logs / reinicio de una unidad systemd caída (nombre, de usuario).
+    UnitLogs(String, bool),
+    UnitRestart(String, bool),
+    HostAdd(String),
+    HostDel(String),
     Relaunch(usize),
     Forget(usize),
     OpenWeb(String),
@@ -215,6 +220,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
             ..s.net.clone()
         },
         sys: s.sys.clone(),
+        ops: s.ops.clone(),
         downloads: s.downloads.clone(),
         drives: s.drives.clone(),
         bt: BtInfo {

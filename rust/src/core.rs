@@ -106,6 +106,7 @@ pub struct ServiceSnapshot {
     pub agents_running: Vec<&'static str>,
     pub agents_waiting: Vec<crate::services::agents::Waiting>,
     pub dev: crate::pages::data::DevInfo,
+    pub ops: crate::pages::data::OpsInfo,
     pub presence: crate::services::presence_rt::PresenceSnap,
     pub presence_conf: crate::config::Presence,
     pub record_since: Option<f64>,

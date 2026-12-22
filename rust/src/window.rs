@@ -1310,6 +1310,7 @@ impl Islands {
         c.servers_recent = disk.servers_recent;
         c.git_folders = disk.git_folders;
         c.git_ignored = disk.git_ignored;
+        c.watch_hosts = disk.watch_hosts;
         c.presence = disk.presence;
         if let Err(e) = c.save(&self.config_path) {
             eprintln!("No se pudo guardar la configuración de la isla: {e}");
