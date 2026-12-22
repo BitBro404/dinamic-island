@@ -3856,8 +3856,8 @@ fn notif_image_file(img: NotifImage) -> Option<String> {
             let dir = Path::new(&std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("isla-avisos");
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            // se reutilizan 16 nombres: no se acumulan archivos
-            let path = dir.join(format!("{}.png", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 16));
+            // se reutilizan 64 nombres (la lista guarda 60 avisos): no se acumulan archivos
+            let path = dir.join(format!("{}.png", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64));
             pb.savev(&path, "png", &[]).ok()?;
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
@@ -3964,6 +3964,7 @@ impl Runtime {
         let mut n = crate::core::Notification::new(&app, &icon, &strip_markup(&raw.summary), &strip_markup(&raw.body));
         n.desktop = raw.desktop;
         n.urgent = raw.urgent;
+        n.image = image.clone();
         n.time = epoch();
         n.action = match crate::dev::microsoft::ms_kind(&n.app, &n.desktop, &n.summary, &n.body) {
             Some("teams") => crate::events::Action::OpenWeb("https://teams.microsoft.com/".into()),

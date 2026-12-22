@@ -202,6 +202,7 @@ Recomendadas: 1, 2 y 3. Servidores locales, Docker, Git y PR ya existen en parte
 - [x] Proyecto: stash (guardar, aplicar, borrar), fusionar ramas locales, traer ramas solo remotas, cancelar merge.
 - [x] PR: página de detalle (descripción, checks, revisiones) con aprobar, fusionar, cerrar y pedir cambios con texto.
 - [x] Agente en Konsole: se elige su pestaña por D-Bus antes de activar la ventana.
+- [x] Lista de Avisos con la imagen de cada aviso (64 archivos reutilizados; la lista guarda 60), validado por el usuario.
 - [ ] Forma de ventana en X11 sin compositor: sin hacer (la sesión es Wayland, no se puede probar).
 
 ## Verificación

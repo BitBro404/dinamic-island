@@ -29,6 +29,8 @@ pub struct Notification {
     pub desktop: String,
     pub ms: Option<String>,
     pub action: Action,
+    /// Imagen del aviso (archivo local), si trajo una.
+    pub image: Option<String>,
 }
 
 impl Notification {
@@ -47,6 +49,7 @@ impl Notification {
             desktop: String::new(),
             ms: None,
             action: Action::None,
+            image: None,
         }
     }
 }
