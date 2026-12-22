@@ -76,6 +76,51 @@ pub fn running(proc: &Path, uid: u32) -> Vec<&'static str> {
     AGENTS.iter().map(|a| a.0).filter(|k| found.contains(k)).collect()
 }
 
+/// PID de los procesos de un agente del usuario.
+pub fn pids_of(proc: &Path, uid: u32, key: &str) -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = Vec::new();
+    for e in fs::read_dir(proc).into_iter().flatten().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if e.metadata().map(|m| m.uid()).ok() != Some(uid) {
+            continue;
+        }
+        let Ok(raw) = fs::read(e.path().join("cmdline")) else { continue };
+        let argv: Vec<String> = String::from_utf8_lossy(&raw).trim_end_matches('\0').split('\0').map(String::from).collect();
+        if agent_of(&argv) == Some(key) {
+            out.push(pid);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// El proceso y sus padres hasta init: la ventana (terminal, VS Code…) es de uno de ellos.
+pub fn ancestors(proc: &Path, pid: u32) -> Vec<u32> {
+    let mut out = vec![pid];
+    while out.len() < 32 {
+        let Ok(stat) = fs::read_to_string(proc.join(out[out.len() - 1].to_string()).join("stat")) else { break };
+        // «pid (nombre con espacios) estado ppid …»: el nombre puede tener paréntesis
+        let ppid = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)).and_then(|p| p.parse::<u32>().ok());
+        match ppid {
+            Some(p) if p > 1 && !out.contains(&p) => out.push(p),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Script de KWin que activa la primera ventana cuyo PID esté en `pids` (en ese orden).
+pub fn kwin_focus_script(pids: &[u32]) -> String {
+    let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+    format!(
+        "const pids = [{}];\nconst ws = workspace.windowList ? workspace.windowList() : workspace.clientList();\n\
+         for (const p of pids) {{\n  const w = ws.find(w => w.pid === p && !w.skipTaskbar);\n  \
+         if (w) {{ if (w.minimized) w.minimized = false; workspace.activeWindow = w; break; }}\n}}\n",
+        list.join(", ")
+    )
+}
+
 /// 1250000 → «1,2 M»; 12300 → «12 k»; 950 → «950».
 pub fn fmt_tokens(n: u64) -> String {
     match n {
@@ -110,6 +155,7 @@ pub struct Limit {
 pub struct AgentsData {
     pub claude: Option<Usage>,
     pub codex: Option<Usage>,
+    pub opencode: Option<Usage>,
     pub claude_limits: Vec<Limit>,
     /// Cuándo guardó Claude Code la cuota leída de `~/.claude.json` (la de red es de ahora).
     pub claude_as_of: Option<f64>,
@@ -141,6 +187,61 @@ fn day_of(ts: f64) -> i64 {
     DateTime::from_unix_local(ts as i64)
         .map(|d| d.year() as i64 * 10000 + d.month() as i64 * 100 + d.day_of_month() as i64)
         .unwrap_or(0)
+}
+
+/// Mensajes de OpenCode de los últimos 30 días, leídos de su SQLite con `sqlite3` (solo lectura).
+/// Esquema comprobado con OpenCode Desktop (2026-12): tabla `session_message`, `type`, `time_created` (ms) y JSON en `data`.
+fn opencode_today(home: &Path, now: f64) -> Option<Usage> {
+    let db = home.join(".local/share/opencode/opencode.db");
+    if !db.is_file() {
+        return None;
+    }
+    let since = (midnight(now, 29) * 1000.0) as i64;
+    let sql = format!(
+        "SELECT time_created AS t, json_extract(data,'$.tokens.input') AS i, \
+         IFNULL(json_extract(data,'$.tokens.output'),0) + IFNULL(json_extract(data,'$.tokens.reasoning'),0) AS o, \
+         IFNULL(json_extract(data,'$.tokens.cache.read'),0) + IFNULL(json_extract(data,'$.tokens.cache.write'),0) AS c, \
+         json_extract(data,'$.cost') AS cost, json_extract(data,'$.model.id') AS m \
+         FROM session_message WHERE type='assistant' AND time_created >= {since}"
+    );
+    let db = db.to_string_lossy().to_string();
+    let o = crate::services::exec::output("sqlite3", &["-readonly", "-json", &db, &sql], &[]).ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    // sqlite3 -json no imprime nada si no hay filas
+    let rows: Value = if text.trim().is_empty() { Value::Array(Vec::new()) } else { serde_json::from_str(&text).ok()? };
+    Some(opencode_usage(&rows, now))
+}
+
+/// Suma filas `{t (ms), i, o, c, cost, m}` en hoy, 7 y 30 días.
+pub fn opencode_usage(rows: &Value, now: f64) -> Usage {
+    let (today, week) = (midnight(now, 0), midnight(now, 6));
+    let mut u = Usage::default();
+    let mut last = 0.0;
+    for r in rows.as_array().into_iter().flatten() {
+        let ts = r["t"].as_f64().unwrap_or(0.0) / 1000.0;
+        let n = |k: &str| r[k].as_f64().unwrap_or(0.0).max(0.0) as u64;
+        let (i, o, c) = (n("i"), n("o"), n("c"));
+        let all = i + o + c;
+        u.month += all;
+        if ts >= week {
+            u.week += all;
+        }
+        if ts >= today {
+            u.input += i;
+            u.output += o;
+            u.cache += c;
+            u.tokens += all;
+            u.cost += r["cost"].as_f64().unwrap_or(0.0);
+        }
+        if ts >= last {
+            last = ts;
+            u.model = r["m"].as_str().map(String::from).or(u.model.take());
+        }
+    }
+    u
 }
 
 /// Medianoche local de hoy menos `back` días.
@@ -678,6 +779,7 @@ impl Agents {
         AgentsData {
             claude: self.claude.today(now),
             codex: self.codex.today(now),
+            opencode: opencode_today(&self.home, now),
             claude_limits,
             claude_as_of,
             codex_limits: match &self.live[1] {
@@ -862,5 +964,32 @@ pub fn ago_text(ts: f64, now: f64) -> String {
             let d = mins / 1440;
             format!("hace {d} día{}", if d == 1 { "" } else { "s" })
         }
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn padres_y_script() {
+        let d = std::env::temp_dir().join(format!("isla-proc-{}", std::process::id()));
+        for (pid, stat) in [(50, "50 (claude) S 40 1"), (40, "40 (bash) S 30 1"), (30, "30 (konsole (x)) S 1 1")] {
+            fs::create_dir_all(d.join(pid.to_string())).unwrap();
+            fs::write(d.join(pid.to_string()).join("stat"), stat).unwrap();
+        }
+        assert_eq!(ancestors(&d, 50), vec![50, 40, 30]);
+        let _ = fs::remove_dir_all(&d);
+        let s = kwin_focus_script(&[50, 40]);
+        let now = 1_800_000_000.0;
+        let rows: Value = serde_json::json!([
+            {"t": now * 1000.0, "i": 100, "o": 50, "c": 10, "cost": 0.5, "m": "glm"},
+            {"t": (now - 3.0 * 86400.0) * 1000.0, "i": 1000, "o": 0, "c": 0, "cost": 1.0, "m": "viejo"},
+            {"t": (now - 20.0 * 86400.0) * 1000.0, "i": 5, "o": null, "c": 0}
+        ]);
+        let u = opencode_usage(&rows, now);
+        assert_eq!((u.tokens, u.week, u.month, u.model.as_deref()), (160, 1160, 1165, Some("glm")));
+        assert_eq!(u.cost, 0.5);
+        assert!(s.contains("const pids = [50, 40];") && s.contains("workspace.activeWindow = w"));
     }
 }

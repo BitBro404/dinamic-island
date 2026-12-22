@@ -59,6 +59,8 @@ pub enum Cmd {
     PortKill(u16),
     /// Abre la terminal con los logs de un grupo Docker.
     DockerLogs(String),
+    /// Trae al frente la ventana donde corre el agente («claude», «codex»…).
+    AgentFocus(String),
     /// Motor de proyectos: abrir un repo y lo que se hace en él (ruta primero).
     RepoOpen(String),
     GitStage(String, Vec<String>),

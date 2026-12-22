@@ -1012,6 +1012,12 @@ impl Inner {
             return;
         }
         let burbuja = self.bubble_at();
+        // la burbuja de un agente que espera lleva a su ventana, no al panel
+        let espera = burbuja.and_then(|n| self.state.borrow().bubbles.get(n).and_then(|a| a.key.strip_prefix("wait-").map(String::from)));
+        if let Some(agent) = espera {
+            self.send(Ui::Cmd(Cmd::AgentFocus(agent)));
+            return;
+        }
         let page = burbuja.and_then(|n| {
             let s = self.state.borrow();
             s.bubbles.get(n).map(|a| a.page.clone())
