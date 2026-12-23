@@ -143,17 +143,24 @@ fn es_palabra(c: Option<char>) -> bool {
     c.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
-/// Busca `palabra` como palabra, devolviendo su rango en bytes.
+/// Rangos en bytes donde empieza `palabra`, sin distinguir mayúsculas ASCII.
+fn buscar_todas<'a>(
+    texto: &'a str,
+    palabra: &'a str,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    texto
+        .char_indices()
+        .map(move |(a, _)| (a, a + palabra.len()))
+        .filter(move |&(a, b)| {
+            texto
+                .get(a..b)
+                .is_some_and(|t| t.eq_ignore_ascii_case(palabra))
+                && !es_palabra(texto[..a].chars().next_back())
+        })
+}
+
 fn buscar(texto: &str, palabra: &str) -> Option<(usize, usize)> {
-    let mut from = 0;
-    while let Some(i) = texto[from..].find(palabra) {
-        let a = from + i;
-        if !es_palabra(texto[..a].chars().next_back()) {
-            return Some((a, a + palabra.len()));
-        }
-        from = a + 1;
-    }
-    None
+    buscar_todas(texto, palabra).next()
 }
 
 /// Sustituye un rango por un espacio, como hacía `t[:m.start()] + t[m.end():]`.
@@ -180,21 +187,25 @@ fn limpiar(texto: &str) -> String {
 }
 
 /// Tras `en|a las|…` el original admite varios espacios; devuelve el inicio del siguiente token.
-fn tras_prefijo(texto: &str, prefijo: &str) -> Option<(usize, usize)> {
-    let (a, b) = buscar(texto, prefijo)?;
-    let resto = texto.get(b..)?;
-    if !resto.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some((a, b + (resto.len() - resto.trim_start().len())))
+fn tras_prefijo<'a>(
+    texto: &'a str,
+    prefijo: &'a str,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    buscar_todas(texto, prefijo).filter_map(move |(a, b)| {
+        let resto = &texto[b..];
+        let token = resto.trim_start();
+        (token.len() < resto.len()).then(|| (a, b + resto.len() - token.len()))
+    })
+}
+
+/// Todas las apariciones de `en|dentro de`: «cita en casa en 20 min» tiene dos.
+fn tras_en(texto: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    tras_prefijo(texto, "dentro de").chain(tras_prefijo(texto, "en"))
 }
 
 /// `en|dentro de media hora`: se intenta antes que cualquier otro formato.
 fn media_hora(texto: &str) -> Option<(usize, usize)> {
-    for prefijo in ["dentro de", "en"] {
-        let Some((a, inicio)) = tras_prefijo(texto, prefijo) else {
-            continue;
-        };
+    for (a, inicio) in tras_en(texto) {
         let Some(resto) = texto.get(inicio..) else {
             continue;
         };
@@ -216,10 +227,7 @@ fn media_hora(texto: &str) -> Option<(usize, usize)> {
 
 /// `en|dentro de <n|un|una|media> <unidad>` → `(rango, segundos)`.
 fn cantidad(texto: &str) -> Option<((usize, usize), i64)> {
-    for prefijo in ["dentro de", "en"] {
-        let Some((a, inicio)) = tras_prefijo(texto, prefijo) else {
-            continue;
-        };
+    for (a, inicio) in tras_en(texto) {
         let Some(recortado) = texto.get(inicio..) else {
             continue;
         };
@@ -231,7 +239,10 @@ fn cantidad(texto: &str) -> Option<((usize, usize), i64)> {
             .sum::<usize>()
             .checked_nonzero()
         {
-            (fin, lower[..fin].replace(',', ".").parse::<f64>().ok()?)
+            let Ok(n) = lower[..fin].replace(',', ".").parse::<f64>() else {
+                continue;
+            };
+            (fin, n)
         } else if lower.starts_with("media") && !es_palabra(lower[5..].chars().next()) {
             (5, 0.5)
         } else if lower.starts_with("una") && !es_palabra(lower[3..].chars().next()) {
@@ -244,9 +255,12 @@ fn cantidad(texto: &str) -> Option<((usize, usize), i64)> {
         let despues = recortado[consumido..].trim_start();
         let inicio2 = inicio + consumido + (recortado[consumido..].len() - despues.len());
         let low = despues.to_lowercase();
-        let (unit, mult) = UNITS
+        let Some((unit, mult)) = UNITS
             .iter()
-            .find(|(u, _)| low.starts_with(*u) && !es_palabra(low[u.len()..].chars().next()))?;
+            .find(|(u, _)| low.starts_with(*u) && !es_palabra(low[u.len()..].chars().next()))
+        else {
+            continue;
+        };
         return Some(((a, inicio2 + unit.len()), (n * *mult as f64).round() as i64));
     }
     None
@@ -284,14 +298,18 @@ fn mas_dias(ts: i64, dias: i32) -> i64 {
 
 /// `(a las|a la|@) H[:.h]MM (am|pm)` con la misma lógica de «a las 3» que el original.
 fn hora_cerca(texto: &str, now: i64, dias: i32) -> Option<((usize, usize), i64)> {
-    let (a, b) = if let Some(v) = tras_prefijo(texto, "a las") {
-        v
-    } else if let Some(v) = tras_prefijo(texto, "a la") {
-        v
-    } else {
-        let (a, b) = buscar(texto, "@")?;
-        (a, b)
-    };
+    tras_prefijo(texto, "a las")
+        .chain(tras_prefijo(texto, "a la"))
+        .chain(buscar_todas(texto, "@"))
+        .find_map(|span| hora_en(texto, span, now, dias))
+}
+
+fn hora_en(
+    texto: &str,
+    (a, b): (usize, usize),
+    now: i64,
+    dias: i32,
+) -> Option<((usize, usize), i64)> {
     let resto = texto.get(b..)?;
     let bytes = resto.as_bytes();
     let mut i = 0;
@@ -317,7 +335,7 @@ fn hora_cerca(texto: &str, now: i64, dias: i32) -> Option<((usize, usize), i64)>
     let inicio_tail = fin + (resto[fin..].len() - tail.len());
     let low = tail.to_lowercase();
     let mut ampm = "";
-    for token in ["p.m.", "a.m.", "pm", "am"] {
+    for token in ["p.m.", "p. m.", "a.m.", "a. m.", "pm", "am"] {
         if low.starts_with(token) {
             ampm = if token.starts_with('p') { "pm" } else { "am" };
             fin = inicio_tail + token.len();

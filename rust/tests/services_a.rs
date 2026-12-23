@@ -91,6 +91,31 @@ fn recordatorios_con_hora_y_ampm() {
 }
 
 #[test]
+fn recordatorios_como_el_original_de_python() {
+    utc();
+    let casos = [
+        ("En 20 min llamar a Ana", "llamar a Ana", 1200),
+        ("Dentro de 2 horas salir", "salir", 7200),
+        ("En media hora pausa", "pausa", 1800),
+        ("A las 9:30 daily", "daily", 18 * 3600 + 1800),
+        ("daily A LAS 9:30", "daily", 18 * 3600 + 1800),
+        ("cita en casa en 20 min", "cita en casa", 1200),
+        ("ir a la tienda a la 1 pm", "ir a la tienda", 22 * 3600),
+        ("reunión a las 5 p. m.", "reunión", 2 * 3600),
+        // Ya funcionaban y no deben cambiar.
+        ("reunión en Teams a las 9:30", "reunión en Teams", 18 * 3600 + 1800),
+        ("café con Carmen en 5 min", "café con Carmen", 300),
+        ("ir a la tienda a las 6 pm", "ir a la tienda", 3 * 3600),
+    ];
+    let fallos: Vec<_> = casos
+        .iter()
+        .map(|(frase, texto, dt)| (parse(frase, NOW), (texto.to_string(), Some(NOW + dt))))
+        .filter(|(sale, esperado)| sale != esperado)
+        .collect();
+    assert!(fallos.is_empty(), "{fallos:#?}");
+}
+
+#[test]
 fn texto_de_recordatorio_segun_tiempo_y_formato() {
     utc();
     assert_eq!(when(NOW + 1200, NOW, true), "en 20 min · 15:20");
