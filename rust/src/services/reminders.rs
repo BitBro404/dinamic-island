@@ -283,7 +283,7 @@ fn mas_dias(ts: i64, dias: i32) -> i64 {
 }
 
 /// `(a las|a la|@) H[:.h]MM (am|pm)` con la misma lógica de «a las 3» que el original.
-fn hora_cerca(texto: &str, now: i64, mañana: bool) -> Option<((usize, usize), i64)> {
+fn hora_cerca(texto: &str, now: i64, dias: i32) -> Option<((usize, usize), i64)> {
     let (a, b) = if let Some(v) = tras_prefijo(texto, "a las") {
         v
     } else if let Some(v) = tras_prefijo(texto, "a la") {
@@ -333,8 +333,8 @@ fn hora_cerca(texto: &str, now: i64, mañana: bool) -> Option<((usize, usize), i
         return None;
     }
     let base = medianoche(now) + hh as i64 * 3600 + mm as i64 * 60;
-    let at = if mañana {
-        mas_dias(base, 1)
+    let at = if dias > 0 {
+        mas_dias(base, dias)
     } else if base <= now {
         if ampm.is_empty() && (1..=6).contains(&hh) && base + 12 * 3600 > now {
             base + 12 * 3600
@@ -362,23 +362,29 @@ pub fn parse(texto: &str, now: i64) -> (String, Option<i64>) {
         }
     }
     let low = t.to_lowercase();
-    let mañana = buscar(&low, "mañana").is_some();
+    let (palabra, dias) = if buscar(&low, "pasado mañana").is_some() {
+        ("pasado mañana", 2)
+    } else if buscar(&low, "mañana").is_some() {
+        ("mañana", 1)
+    } else {
+        ("", 0)
+    };
     let mut span_hora = None;
     if at.is_none() {
-        if let Some((span, ts)) = hora_cerca(&t, now, mañana) {
+        if let Some((span, ts)) = hora_cerca(&t, now, dias) {
             at = Some(ts);
             span_hora = Some(span);
         }
     }
-    if mañana && at.is_none() {
-        at = Some(mas_dias(medianoche(now), 1) + 9 * 3600);
+    if dias > 0 && at.is_none() {
+        at = Some(mas_dias(medianoche(now), dias) + 9 * 3600);
     }
     if let Some(span) = span_hora {
         t = partir(&t, span);
     }
-    if mañana {
+    if dias > 0 {
         let low = t.to_lowercase();
-        if let Some(span) = buscar(&low, "mañana") {
+        if let Some(span) = buscar(&low, palabra) {
             t = partir(&t, span);
         }
     }

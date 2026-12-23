@@ -63,6 +63,14 @@ fn recordatorios_con_hora_y_ampm() {
         ("pagar luz".into(), Some(NOW + 17 * 3600))
     );
     assert_eq!(parse("pagar luz mañana", NOW).1, Some(NOW + 18 * 3600));
+    assert_eq!(
+        parse("pasado mañana a las 8 pagar luz", NOW),
+        ("pagar luz".into(), Some(NOW + 41 * 3600))
+    );
+    assert_eq!(
+        parse("dentista pasado mañana", NOW),
+        ("dentista".into(), Some(NOW + 42 * 3600))
+    );
     assert_eq!(parse("café a la 1 pm", NOW).1, Some(NOW + 22 * 3600));
     assert_eq!(parse("meditar a las 12 am", NOW).1, Some(NOW + 9 * 3600));
     assert_eq!(parse("reunión a las 4 pm", NOW).1, Some(NOW + 3600));
