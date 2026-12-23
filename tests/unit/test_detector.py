@@ -37,7 +37,7 @@ class DetectorWithOpenCVTest(unittest.TestCase):
     def test_yunet_can_load_after_models_are_downloaded(self):
         from unittest import mock
         d = FaceDetector()
-        self.assertTrue(d.available())
+        self.assertTrue(d.load())
         d.yunet = None
         with tempfile.TemporaryDirectory() as tmp:
             model = os.path.join(tmp, "yunet.onnx")
@@ -47,7 +47,7 @@ class DetectorWithOpenCVTest(unittest.TestCase):
                  mock.patch.object(FaceDetector, "LEGACY_YUNET", "/no/existe"), \
                  mock.patch.object(d.cv, "FaceDetectorYN") as yn:
                 yn.create.return_value = "cargado"
-                d.available()
+                d.load()
                 self.assertEqual(d.yunet, "cargado")
 
     def test_capture_returns_frame_and_faces(self):
