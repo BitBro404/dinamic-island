@@ -26,7 +26,7 @@ Los ajustes están en `%LOCALAPPDATA%\isla-dinamica`.
 |---|---|
 | Avisos, Teams y correo | Permiso en Configuración → Privacidad y seguridad → Notificaciones |
 | Redes Wi-Fi | El permiso de ubicación: Windows lo exige para ver las redes |
-| Proyectos (git) | [Git](https://git-scm.com) en `C:\Program Files` |
+| Proyectos (git) | [Git](https://git-scm.com) en `C:\Program Files`. Añade tus carpetas en la página Proyectos |
 | GitHub, CI y despliegues | [GitHub CLI](https://cli.github.com) en `C:\Program Files` y `gh auth login` |
 | Contenedores | Docker Desktop |
 | Comando largo | PowerShell 7. Al activarlo añade una línea a tu perfil; al apagarlo la quita |
@@ -37,12 +37,14 @@ registras tu rostro descarga 38 MB. Tras instalar OpenCV, la isla puede tardar 5
 
 ## Diferencias con Linux
 
-- No están «Liberar memoria» ni «Servicios caídos»: dependen de Linux.
-- No molestar, luz nocturna, modo avión y ahorro de energía se cambian en Windows, no en la isla.
+- No molestar y Luz nocturna se cambian en Windows: su casilla abre Configuración.
+- «Avión» apaga Wi-Fi y Bluetooth y luego enciende los que estaban encendidos. No es el modo avión de Windows.
+- «Ahorro» cambia el modo de energía. Solo funciona con el plan «Equilibrado», el normal.
+- «Servicios caídos» avisa de los servicios automáticos de Windows que se pararon con un error; no los reinicia.
+- La temperatura es la que publica el fabricante: no siempre es la del procesador, y algunos equipos no la dan.
 - Los avisos salen dos veces, en Windows y en la isla. Los carteles de Windows se quitan app por app en Configuración.
 - Pulsar el aviso de una web abre el navegador, no el mensaje.
 - Cerrar un servidor o un puerto lo corta sin dejarle guardar.
-- No se leen los tokens de OpenCode.
 
 ## Compilar
 

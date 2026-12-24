@@ -1,6 +1,6 @@
 //! Lo que en Linux dan `/proc` y `ss`: cómo se lanzó cada proceso, qué puertos escucha, cerrarlo y traer su ventana.
 
-use super::system::{open_process, snapshot, ticks};
+use super::system::{open_process, processes, ticks, Proc};
 use crate::dev::servers::ProcInfo;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
@@ -140,21 +140,13 @@ pub fn started(pid: u32) -> Option<f64> {
 
 /// (pid, orden) de los procesos cuyo nombre, en minúsculas y sin `.exe`, interesa.
 pub fn command_lines(wanted: impl Fn(&str) -> bool) -> Vec<(u32, Vec<String>)> {
-    let mut pids = Vec::new();
-    snapshot(|pid, _, name| {
-        if wanted(&name.to_lowercase()) {
-            pids.push(pid);
-        }
-    });
-    pids.into_iter().filter_map(|pid| Some((pid, command_line(pid)?))).collect()
+    let all = processes().unwrap_or_default();
+    all.iter().filter(|p| wanted(&p.name.to_lowercase())).filter_map(|p| Some((p.pid, command_line(p.pid)?))).collect()
 }
 
 /// El proceso y sus padres.
 pub fn ancestors(pid: u32) -> Vec<u32> {
-    let mut parents = BTreeMap::new();
-    snapshot(|pid, ppid, _| {
-        parents.insert(pid, ppid);
-    });
+    let parents: BTreeMap<u32, u32> = processes().unwrap_or_default().iter().map(|p| (p.pid, p.parent)).collect();
     let mut out = vec![pid];
     while let Some(&ppid) = parents.get(&out[out.len() - 1]) {
         let ppid = parent(out[out.len() - 1], ppid);
@@ -201,13 +193,11 @@ pub fn listeners() -> String {
     }
     let pids: BTreeSet<u32> = rows.iter().map(|r| r.2).collect();
     let mut owners = BTreeMap::new();
-    snapshot(|pid, _, name| {
-        if pids.contains(&pid) {
-            let mine = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid).map(|h| Owned::new(h)) }.is_ok();
-            let id = if mine { format!(",pid={pid}") } else { String::new() };
-            owners.insert(pid, format!("users:((\"{}\"{id}))", name.to_lowercase()));
-        }
-    });
+    for Proc { pid, name, .. } in processes().unwrap_or_default().into_iter().filter(|p| pids.contains(&p.pid)) {
+        let mine = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid).map(|h| Owned::new(h)) }.is_ok();
+        let id = if mine { format!(",pid={pid}") } else { String::new() };
+        owners.insert(pid, format!("users:((\"{}\"{id}))", name.to_lowercase()));
+    }
     let mut out = String::new();
     for (host, port, pid) in rows {
         let port = u16::from_be(port as u16);
@@ -230,8 +220,7 @@ pub fn kill(pid: u32, since: Option<f64>) -> bool {
 
 /// Cierra un proceso y todo lo que lanzó. Primero el padre, para que no relance a sus hijos.
 pub fn kill_tree(pid: u32, since: Option<f64>) {
-    let mut all = Vec::new();
-    snapshot(|pid, ppid, _| all.push((pid, ppid)));
+    let all: Vec<(u32, u32)> = processes().unwrap_or_default().iter().map(|p| (p.pid, p.parent)).collect();
     let mut tree = vec![(pid, since.or_else(|| started(pid)))];
     let mut i = 0;
     while i < tree.len() {

@@ -1,7 +1,6 @@
 //! Agentes de código: cuáles están en marcha, tokens de hoy, 7 y 30 días, cuota y quién te espera.
 //! Espejo de `services/agents.py`, `agentproc.py`, `agentwait.py` y `quota_live.py`. Solo lectura de
 //! sus archivos locales; la cuota en vivo va a cada servicio con su propio token y no se guarda nada.
-// shortcut: sin OpenCode (su base es SQLite y no hay dependencia para leerla); añadir si se usa OpenCode.
 
 #![cfg_attr(windows, allow(unused_variables))] // en Windows no hay `/proc`
 
@@ -194,7 +193,7 @@ fn day_of(ts: f64) -> i64 {
 
 /// Mensajes de OpenCode de los últimos 30 días, leídos de su SQLite con `sqlite3` (solo lectura).
 /// Esquema comprobado con OpenCode Desktop (2026-12): tabla `session_message`, `type`, `time_created` (ms) y JSON en `data`.
-fn opencode_today(home: &Path, now: f64) -> Option<Usage> {
+pub fn opencode_today(home: &Path, now: f64) -> Option<Usage> {
     let db = home.join(".local/share/opencode/opencode.db");
     if !db.is_file() {
         return None;
@@ -207,12 +206,20 @@ fn opencode_today(home: &Path, now: f64) -> Option<Usage> {
          json_extract(data,'$.cost') AS cost, json_extract(data,'$.model.id') AS m \
          FROM session_message WHERE type='assistant' AND time_created >= {since}"
     );
-    let db = db.to_string_lossy().to_string();
-    let o = crate::services::exec::output("sqlite3", &["-readonly", "-json", &db, &sql], &[]).ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&o.stdout);
+    #[cfg(windows)]
+    let text = {
+        let all = format!("SELECT json_group_array(json_object('t',t,'i',i,'o',o,'c',c,'cost',cost,'m',m)) FROM ({sql})");
+        crate::platform::win::sqlite_text(&db, &all)?
+    };
+    #[cfg(not(windows))]
+    let text = {
+        let db = db.to_string_lossy().to_string();
+        let o = crate::services::exec::output("sqlite3", &["-readonly", "-json", &db, &sql], &[]).ok()?;
+        if !o.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
     // sqlite3 -json no imprime nada si no hay filas
     let rows: Value = if text.trim().is_empty() { Value::Array(Vec::new()) } else { serde_json::from_str(&text).ok()? };
     Some(opencode_usage(&rows, now))

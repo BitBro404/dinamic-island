@@ -1,6 +1,6 @@
 # Handoff · Isla en Rust para Windows (2026-12-23)
 
-- **Estado:** rama `Windows`, F0 a F5.1 hechas y sin publicar. Ver `plan.md`, con lo que falta probar a mano.
+- **Estado:** rama `Windows`, F0 a F6 hechas y sin publicar. Ver `plan.md`, con lo que falta probar a mano.
 - **Compilar:** variables en «Verificación» de `plan.md`. Para ejecutar, `C:\gtk\bin` debe estar en el `PATH`.
 - **Piezas:** `platform/win.rs` y `platform/win/`, `tests/windows.rs`, `UNPORTED` en `platform/mod.rs`, `exec::command`, `identity/private.rs`, `dbus::bus`.
 - **Port de Python:** en la rama local `windows-python` (`d9654e0`), sin publicar y en pausa. Sirve de referencia:

@@ -25,11 +25,6 @@ pub mod terminal;
 pub mod win;
 
 /// Funciones que este sistema aún no tiene: ni se ofrecen ni se sondean. Se vacía al portarlas.
-#[cfg(windows)]
-pub const UNPORTED: &[&str] = &[
-    "mem_relief", "units",
-];
-#[cfg(not(windows))]
 pub const UNPORTED: &[&str] = &[];
 
 pub fn ported(key: &str) -> bool {
