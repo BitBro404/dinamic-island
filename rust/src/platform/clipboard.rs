@@ -29,3 +29,11 @@ pub fn methods() -> Vec<Method> {
 pub fn names() -> Vec<&'static str> {
     methods().into_iter().map(|m| m.name).collect()
 }
+
+/// Marca con la que los gestores de contraseñas piden que una copia no se guarde.
+pub const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+
+/// ¿Se puede guardar una copia con estos formatos? Sin formatos conocidos, no.
+pub fn storable(targets: &[String]) -> bool {
+    !targets.is_empty() && !targets.iter().any(|t| t == SECRET_HINT)
+}

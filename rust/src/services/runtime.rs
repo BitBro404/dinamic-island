@@ -24,7 +24,8 @@ use crate::pages::states::PowerAction;
 use crate::panel::Cmd;
 use crate::platform::apps::{monitor_command, settings_command};
 use crate::platform::audio::{mute_argv, set_argv};
-use crate::platform::chain::Tools;
+use crate::platform::chain::{pick, Tools};
+use crate::platform::clipboard as pclip;
 use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
 use crate::services::audiowatch;
@@ -1936,8 +1937,42 @@ impl Runtime {
         }
     }
 
-    /// Cada texto copiado llega por `wl-paste --watch`, separado por U+001E.
+    /// Usa el mismo método que anuncia `--doctor`: `wl-paste --watch` o, si no lo admite, GTK.
     fn watch_clipboard(me: &Rc<RefCell<Self>>) {
+        let methods = pclip::methods();
+        match pick(&methods, &Tools::real(), &Desktop::real()).map(|m| m.name) {
+            Some("wl-paste --watch") => Self::watch_clipboard_process(me),
+            _ => Self::watch_clipboard_gtk(me),
+        }
+    }
+
+    /// X11 y XWayland (GNOME): `owner-change` avisa de cada copia. Todo asíncrono, sin bucles anidados.
+    fn watch_clipboard_gtk(me: &Rc<RefCell<Self>>) {
+        if !gtk::is_initialized_main_thread() {
+            return;
+        }
+        let weak = Rc::downgrade(me);
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).connect_local("owner-change", false, move |v| {
+            let clip = v.first()?.get::<gtk::Clipboard>().ok()?;
+            let weak = weak.clone();
+            clip.request_contents(&gtk::gdk::Atom::intern("TARGETS"), move |clip, data| {
+                let targets: Vec<String> =
+                    data.targets().unwrap_or_default().iter().map(|a| a.name().to_string()).collect();
+                if !pclip::storable(&targets) {
+                    return;
+                }
+                clip.request_text(move |_, text| {
+                    if let (Some(rt), Some(text)) = (weak.upgrade(), text) {
+                        rt.borrow_mut().add_clipboard(text);
+                    }
+                });
+            });
+            None
+        });
+    }
+
+    /// Cada texto copiado llega por `wl-paste --watch`, separado por U+001E.
+    fn watch_clipboard_process(me: &Rc<RefCell<Self>>) {
         const SCRIPT: &str = "wl-paste -l 2>/dev/null | grep -q x-kde-passwordManagerHint && exit 0; cat; printf '\\036'";
         let argv = ["wl-paste", "-n", "-t", "text", "--watch", "sh", "-c", SCRIPT].map(std::ffi::OsStr::new);
         let Ok(proc) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE) else {
@@ -1950,7 +1985,10 @@ impl Runtime {
             stream.read_upto_async(&[0x1e], glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |r| {
                 let Ok(bytes) = r else { return };
                 let text = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = gio::prelude::DataInputStreamExt::read_byte(&s, None::<&gio::Cancellable>);
+                // Sin separador es fin de flujo: `wl-paste --watch` sale al momento si el compositor no lo admite (GNOME).
+                if gio::prelude::DataInputStreamExt::read_byte(&s, None::<&gio::Cancellable>).is_err() {
+                    return;
+                }
                 let Some(rt) = weak.upgrade() else { return };
                 rt.borrow_mut().add_clipboard(&text);
                 read(s, weak);
