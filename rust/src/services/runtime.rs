@@ -1950,7 +1950,10 @@ impl Runtime {
             stream.read_upto_async(&[0x1e], glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |r| {
                 let Ok(bytes) = r else { return };
                 let text = String::from_utf8_lossy(&bytes).into_owned();
-                let _ = gio::prelude::DataInputStreamExt::read_byte(&s, None::<&gio::Cancellable>);
+                // Sin separador es fin de flujo: `wl-paste --watch` sale al momento si el compositor no lo admite (GNOME).
+                if gio::prelude::DataInputStreamExt::read_byte(&s, None::<&gio::Cancellable>).is_err() {
+                    return;
+                }
                 let Some(rt) = weak.upgrade() else { return };
                 rt.borrow_mut().add_clipboard(&text);
                 read(s, weak);
