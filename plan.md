@@ -1,6 +1,6 @@
 # Plan: isla en Rust para Windows
 
-Estado: **APROBADO; F0 a F6 hechas** (2026-12-23). Falta F5.2b en Linux. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
+Estado: **APROBADO; F0 a F7 hechas** (2026-12-23). Falta F5.2b en Linux. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
 Sustituye al port de Python, guardado sin publicar en la rama local `windows-python`.
 
 ## Objetivo
@@ -221,6 +221,15 @@ Ninguna bloquea F0 ni F1.
   Los procesos se leen con una sola llamada, se guardan los objetos de sonido y los datos de CPU y red ya no repintan la isla
   con el panel cerrado. Esto último (`changed_in_panel`) es código común: también cambia en Linux.
 - `UNPORTED` quedó vacío en Windows.
+
+## F7 · Instalador de un solo archivo (pedido el 2026-12-23)
+- [x] F7.1 `isla-dinamica-instalador.exe` con IExpress, que viene con Windows: sin dependencias nuevas. `asistente.ps1` pregunta,
+  descomprime y llama a `instalar.ps1`. `empaquetar.ps1` lo crea junto al `.zip`.
+- [x] F7.2 Icono, versión y autor en «Aplicaciones instaladas». La copia nueva se prepara antes de quitar la anterior.
+- [x] F7.3 Probado con una copia de otro nombre: cancelar, instalar con `/Q` (11 s), actualizar sin restos ni volver a activar
+  el inicio, y desinstalar. Defender no detecta nada.
+- **Sin probar:** pulsar «Aceptar» en la ventana, un fallo a mitad de la instalación y otro equipo.
+- El código de la isla no cambia. El instalador no está firmado.
 
 ## Siguiente paso
 F5.2b en Linux, antes de unir la rama a `rust`. Push solo cuando el usuario lo pida.

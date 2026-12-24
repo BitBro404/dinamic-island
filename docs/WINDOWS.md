@@ -4,8 +4,10 @@ Para Windows 11 de 64 bits. Es la versión en Rust, con GTK 3 incluido: no hay q
 
 ## Instalar
 
-1. Descomprime `isla-dinamica-windows.zip`.
-2. Haz doble clic en `Instalar.cmd`.
+1. Haz doble clic en `isla-dinamica-instalador.exe`.
+2. Pulsa «Aceptar».
+
+Para crear ese archivo, ve a [Compilar](#compilar).
 
 Se instala solo para tu usuario, en `%LOCALAPPDATA%\Programs\isla-dinamica`, sin pedir administrador. La isla se abre,
 queda en el menú Inicio como «Isla dinámica» y arranca con tu sesión.
@@ -13,10 +15,13 @@ queda en el menú Inicio como «Isla dinámica» y arranca con tu sesión.
 El programa no está firmado. Si Windows muestra «Windows protegió su PC», el archivo viene de Internet: ábrelo con «Más
 información → Ejecutar de todas formas» solo si confías en su origen.
 
-- **Actualizar:** repite los dos pasos con el `.zip` nuevo. Tus ajustes se conservan.
+- **Actualizar:** repite los dos pasos con el instalador nuevo. Tus ajustes se conservan.
 - **Que no arranque con la sesión:** Administrador de tareas → Aplicaciones de arranque.
 - **Desinstalar:** Configuración → Aplicaciones → Aplicaciones instaladas → Isla dinámica. Pregunta si quieres borrar
   también tus ajustes y tu rostro registrado.
+
+- **Instalar sin ventanas:** `isla-dinamica-instalador.exe /Q`.
+- **Sin el instalador:** descomprime `isla-dinamica-windows.zip` y abre `Instalar.cmd`. Hace lo mismo.
 
 Los ajustes están en `%LOCALAPPDATA%\isla-dinamica`.
 
@@ -51,7 +56,7 @@ registras tu rostro descarga 38 MB. Tras instalar OpenCV, la isla puede tardar 5
 Hacen falta [Rust](https://rustup.rs), Visual Studio 2022 Build Tools con C++ y el SDK de Windows 11, y GTK 3 para MSVC en
 `C:\gtk`, por ejemplo el de [gvsbuild](https://github.com/wingtk/gvsbuild/releases).
 
-Generar el `.zip`, que queda en `rust\target\paquete`:
+Crear el instalador y el `.zip`, que quedan en `rust\target\paquete`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File rust\tools\windows\empaquetar.ps1

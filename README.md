@@ -14,7 +14,8 @@ ninguno funciona, se ocultan o se marca «No disponible», y `isla-dinamica --do
 **[docs/DOCUMENTACION.md](docs/DOCUMENTACION.md)** (funciones por nivel de dependencias) y
 **[docs/ESCRITORIOS.md](docs/ESCRITORIOS.md)** (qué probar en cada escritorio).
 
-🪟 **Windows 11:** la versión en Rust también funciona allí. Ver **[docs/WINDOWS.md](docs/WINDOWS.md)**.
+🪟 **Windows 11:** la versión en Rust también funciona allí y tiene su propio instalador. Cómo crearlo, instalar
+y qué cambia: **[docs/WINDOWS.md](docs/WINDOWS.md)**. El resto de esta página es para Linux.
 
 ---
 

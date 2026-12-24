@@ -1,4 +1,4 @@
-﻿# Compila la isla y la deja en un .zip con GTK incluido, lista para otro equipo con Windows 11.
+﻿# Compila la isla y crea su instalador para Windows 11, un .exe con GTK incluido, y el mismo paquete en .zip.
 #   -Gtk      carpeta de GTK 3 para MSVC (gvsbuild)
 #   -Exe      usa este ejecutable en vez de compilar
 param([string]$Gtk = 'C:\gtk', [string]$Exe)
@@ -73,9 +73,55 @@ New-Item -ItemType Directory "$out\isla_dinamica\services" | Out-Null
 foreach ($name in '__init__', 'camera_worker', 'face_detector', 'identity') {
     Copy-Item "$repo\isla_dinamica\services\$name.py" "$out\isla_dinamica\services"
 }
-Copy-Item "$PSScriptRoot\Instalar.cmd", "$PSScriptRoot\instalar.ps1", "$PSScriptRoot\desinstalar.ps1" $out
+Copy-Item "$PSScriptRoot\Instalar.cmd", "$PSScriptRoot\instalar.ps1", "$PSScriptRoot\desinstalar.ps1", "$PSScriptRoot\isla.ico" $out
+$version = [regex]::Match((Get-Content "$rust\Cargo.toml" -Raw), '(?m)^version = "(.+)"').Groups[1].Value
+Set-Content "$out\version.txt" $version
 
 $zip = "$target\paquete\isla-dinamica-windows.zip"
 Compress-Archive $out $zip -Force
 $size = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum
+
+# el instalador lo crea IExpress, que viene con Windows
+$setup = "$target\paquete\isla-dinamica-instalador.exe"
+$sed = "$target\paquete\instalador.sed"
+if (Test-Path $setup) { Remove-Item $setup }
+Copy-Item "$PSScriptRoot\asistente.ps1" "$target\paquete"
+$run = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File asistente.ps1'
+Set-Content $sed -Encoding Default @"
+[Version]
+Class=IEXPRESS
+SEDVersion=3
+[Options]
+PackagePurpose=InstallApp
+ShowInstallProgramWindow=1
+HideExtractAnimation=1
+UseLongFileName=1
+InsideCompressed=0
+CAB_FixedSize=0
+CAB_ResvCodeSigning=0
+RebootMode=N
+InstallPrompt=
+DisplayLicense=
+FinishMessage=
+TargetName=$setup
+FriendlyName=Isla dinámica $version
+AppLaunched=$run
+PostInstallCmd=<None>
+AdminQuietInstCmd=$run -Silencioso
+UserQuietInstCmd=$run -Silencioso
+SourceFiles=SourceFiles
+[SourceFiles]
+SourceFiles0=$target\paquete\
+[SourceFiles0]
+%FILE0%=
+%FILE1%=
+[Strings]
+FILE0="isla-dinamica-windows.zip"
+FILE1="asistente.ps1"
+"@
+# no entiende rutas entre comillas: se le da solo el nombre
+Start-Process "$env:SystemRoot\System32\iexpress.exe" '/N /Q instalador.sed' -WorkingDirectory "$target\paquete" -Wait
+Remove-Item $sed, "$target\paquete\asistente.ps1"
+if (-not (Test-Path $setup)) { throw 'IExpress no creó el instalador' }
+'{0}: {1:N0} MB' -f $setup, ((Get-Item $setup).Length / 1MB)
 '{0}: {1:N0} MB, {2:N0} MB instalada' -f $zip, ((Get-Item $zip).Length / 1MB), ($size / 1MB)
