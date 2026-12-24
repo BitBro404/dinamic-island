@@ -1,0 +1,495 @@
+//! Contratos puros de los servicios del grupo A (T6). Sin D-Bus, red ni escritorio.
+
+use isla_dinamica::services::clipboard::{looks_secret, History};
+use isla_dinamica::services::fx::{change_text, convert, parse_number};
+use isla_dinamica::services::netmon::{
+    fmt_rate, online_state, parse_active, pretty_vpn, sample_rates,
+};
+use isla_dinamica::services::network::wifi_connect_command;
+use isla_dinamica::services::pomodoro::{Conf, Phase, Pomodoro};
+use isla_dinamica::services::power::{is_full, BatteryState};
+use isla_dinamica::services::privacy::pretty;
+use isla_dinamica::services::reminders::{parse, when};
+use isla_dinamica::services::sysmon::{
+    cpu_percent, gb, parse_cpu_line, parse_stat, temp_hot, top, Alerts, Raw,
+};
+use isla_dinamica::services::weather::{
+    hour_label, pop_text, rain_text, status_text, uv_text, weather_icon, weather_kind, wind_text,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Once;
+use std::time::Instant;
+
+const NOW: i64 = 1_795_532_400; // 2026-11-24 15:00 UTC
+
+fn utc() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| std::env::set_var("TZ", "UTC"));
+}
+
+#[test]
+fn recordatorios_en_espanol() {
+    utc();
+    assert_eq!(
+        parse("llamar a Ana en 20 min", NOW),
+        ("llamar a Ana".into(), Some(NOW + 1200))
+    );
+    assert_eq!(
+        parse("en media hora pausa", NOW),
+        ("pausa".into(), Some(NOW + 1800))
+    );
+    assert_eq!(
+        parse("dentro de media hora", NOW),
+        ("".into(), Some(NOW + 1800))
+    );
+    assert_eq!(parse("en 2,5 horas", NOW), ("".into(), Some(NOW + 9000)));
+    assert_eq!(
+        parse("avísame en 1.5 h", NOW),
+        ("avísame".into(), Some(NOW + 5400))
+    );
+    assert_eq!(parse("sin hora", NOW), ("sin hora".into(), None));
+}
+
+#[test]
+fn recordatorios_con_hora_y_ampm() {
+    utc();
+    assert_eq!(
+        parse("daily a las 9:30", NOW).1,
+        Some(NOW + 18 * 3600 + 30 * 60)
+    );
+    assert_eq!(
+        parse("mañana a las 8 pagar luz", NOW),
+        ("pagar luz".into(), Some(NOW + 17 * 3600))
+    );
+    assert_eq!(parse("pagar luz mañana", NOW).1, Some(NOW + 18 * 3600));
+    assert_eq!(
+        parse("pasado mañana a las 8 pagar luz", NOW),
+        ("pagar luz".into(), Some(NOW + 41 * 3600))
+    );
+    assert_eq!(
+        parse("dentista pasado mañana", NOW),
+        ("dentista".into(), Some(NOW + 42 * 3600))
+    );
+    assert_eq!(parse("café a la 1 pm", NOW).1, Some(NOW + 22 * 3600));
+    assert_eq!(parse("meditar a las 12 am", NOW).1, Some(NOW + 9 * 3600));
+    assert_eq!(parse("reunión a las 4 pm", NOW).1, Some(NOW + 3600));
+    assert_eq!(
+        parse("reunión a las 3", 1_795_528_800).1,
+        Some(1_795_532_400)
+    );
+    assert_eq!(parse("reunión a las 3", NOW).1, Some(NOW + 12 * 3600));
+    // 09:30 del día siguiente en UTC: coincide con el oráculo Python con TZ=UTC.
+    assert_eq!(
+        parse("café a las 9.30", 1_795_528_800).1,
+        Some(1_795_599_000)
+    );
+    assert_eq!(
+        parse("café a las 9h30", 1_795_528_800).1,
+        Some(1_795_599_000)
+    );
+}
+
+#[test]
+fn recordatorios_como_el_original_de_python() {
+    utc();
+    let casos = [
+        ("En 20 min llamar a Ana", "llamar a Ana", 1200),
+        ("Dentro de 2 horas salir", "salir", 7200),
+        ("En media hora pausa", "pausa", 1800),
+        ("A las 9:30 daily", "daily", 18 * 3600 + 1800),
+        ("daily A LAS 9:30", "daily", 18 * 3600 + 1800),
+        ("cita en casa en 20 min", "cita en casa", 1200),
+        ("ir a la tienda a la 1 pm", "ir a la tienda", 22 * 3600),
+        ("reunión a las 5 p. m.", "reunión", 2 * 3600),
+        // Ya funcionaban y no deben cambiar.
+        ("reunión en Teams a las 9:30", "reunión en Teams", 18 * 3600 + 1800),
+        ("café con Carmen en 5 min", "café con Carmen", 300),
+        ("ir a la tienda a las 6 pm", "ir a la tienda", 3 * 3600),
+    ];
+    let fallos: Vec<_> = casos
+        .iter()
+        .map(|(frase, texto, dt)| (parse(frase, NOW), (texto.to_string(), Some(NOW + dt))))
+        .filter(|(sale, esperado)| sale != esperado)
+        .collect();
+    assert!(fallos.is_empty(), "{fallos:#?}");
+}
+
+#[test]
+fn texto_de_recordatorio_segun_tiempo_y_formato() {
+    utc();
+    assert_eq!(when(NOW + 1200, NOW, true), "en 20 min · 15:20");
+    assert_eq!(when(NOW + 1200, NOW, false), "en 20 min · 3:20 pm");
+    assert_eq!(when(NOW - 10, NOW, true), "ahora · 14:59");
+    assert_eq!(when(NOW + 7200, NOW, true), "en 2 h · 17:00");
+    assert_eq!(when(NOW + 18 * 3600, NOW, true), "mañana · 09:00");
+}
+
+#[test]
+fn ciclo_pomodoro_y_texto() {
+    let conf = Conf {
+        work: 25,
+        short: 5,
+        long: 15,
+        every: 4,
+        auto: false,
+    };
+    let t = Instant::now();
+    let mut p = Pomodoro::new(conf);
+    assert_eq!(p.length(Phase::Work), 1500.0);
+    assert_eq!(p.cycle_text(), "Sesión 1 de 4");
+    assert_eq!(p.skip(t), Some(Phase::Work));
+    assert_eq!(p.phase, Phase::Short);
+    assert_eq!(p.done, 1);
+    // El oráculo cuenta la sesión en curso solo en fase de trabajo.
+    assert_eq!(p.cycle_text(), "Sesión 1 de 4");
+    p.skip(t);
+    assert_eq!(p.phase, Phase::Work);
+    assert_eq!(p.cycle_text(), "Sesión 2 de 4");
+    // Faltan tres sesiones de trabajo para llegar a la cuarta y al descanso largo.
+    for _ in 0..5 {
+        p.skip(t);
+    }
+    assert_eq!(p.phase, Phase::Long);
+    assert_eq!(p.cycle_text(), "Sesión 4 de 4");
+    p.skip(t);
+    assert_eq!(p.phase, Phase::Work);
+    assert_eq!(p.done, 0);
+    assert_eq!(p.left(t), 1500.0);
+}
+
+#[test]
+fn pausa_y_autoarranque_del_pomodoro() {
+    let t = Instant::now();
+    let mut p = Pomodoro::new(Conf {
+        work: 25,
+        short: 5,
+        long: 15,
+        every: 4,
+        auto: false,
+    });
+    p.start(t);
+    assert!(p.running);
+    p.pause(t);
+    assert!(!p.running);
+    assert!((p.left(t) - 1500.0).abs() < 0.01);
+    let mut auto = Pomodoro::new(Conf {
+        work: 1,
+        short: 1,
+        long: 1,
+        every: 2,
+        auto: true,
+    });
+    auto.start(t);
+    assert_eq!(
+        auto.tick(t + std::time::Duration::from_secs(61)),
+        Some(Phase::Work)
+    );
+    assert!(auto.running);
+}
+
+#[test]
+fn velocidad_y_estado_de_red() {
+    assert_eq!(fmt_rate(0.0), "0 B/s");
+    assert_eq!(fmt_rate(1023.0), "1023 B/s");
+    assert_eq!(fmt_rate(1024.0), "1 KB/s");
+    assert_eq!(fmt_rate(1048576.0), "1.0 MB/s");
+    assert_eq!(
+        sample_rates((0.0, 100, 50), (2.0, 1100, 250)),
+        (500.0, 100.0)
+    );
+    assert_eq!(pretty_vpn("tailscale0"), "Tailscale");
+    assert_eq!(pretty_vpn("wg0"), "WireGuard (wg0)");
+    assert_eq!(pretty_vpn("nordlynx"), "nordlynx");
+    assert_eq!(
+        parse_active("vpn:tailscale0\nwifi:Casa\nwireguard:wg0\n"),
+        vec!["Tailscale", "WireGuard (wg0)"]
+    );
+    assert_eq!(online_state("full"), Some(true));
+    assert_eq!(online_state("none"), Some(false));
+    assert_eq!(online_state(""), None);
+}
+
+#[test]
+fn cpu_ram_y_temperatura() {
+    assert_eq!(gb(2_147_483_648), "2.0 GB");
+    assert_eq!(parse_cpu_line("cpu  100 2 3 50 10 0 0 0"), Some((165, 60)));
+    assert_eq!(cpu_percent((100, 50), (200, 75)), 75.0);
+    assert!(temp_hot(90.0));
+    assert!(!temp_hot(89.9));
+}
+
+#[test]
+fn formatos_del_clima() {
+    assert_eq!(uv_text(2.0), "Bajo");
+    assert_eq!(uv_text(3.0), "Moderado");
+    assert_eq!(uv_text(6.0), "Alto");
+    assert_eq!(uv_text(8.0), "Muy alto");
+    assert_eq!(uv_text(11.0), "Extremo");
+    assert_eq!(wind_text(180.0), "180 km/h S");
+    assert_eq!(wind_text(0.0), "0 km/h N");
+    assert_eq!(rain_text(Some(40), Some(1.26)), "40% · 1.3 mm");
+    assert_eq!(rain_text(None, None), "—");
+    assert_eq!(status_text(true, Some("sin red")), "Actualizando…");
+    assert_eq!(status_text(false, Some("sin red")), "sin red");
+    assert_eq!(weather_kind(0, false), "clear-night");
+    assert_eq!(weather_icon(0, false), "weather-clear-night-symbolic");
+    assert_eq!(weather_kind(95, true), "storm");
+    assert_eq!(hour_label("2026-11-24T15:00"), "15 h");
+    assert_eq!(pop_text(19), " ");
+    assert_eq!(pop_text(20), "20%");
+}
+
+#[test]
+fn numero_y_conversion_del_dolar() {
+    assert_eq!(parse_number("1.234,5"), Some(1234.5));
+    assert_eq!(parse_number("1,234.5"), Some(1234.5));
+    assert_eq!(parse_number("1234.5"), Some(1234.5));
+    assert_eq!(parse_number("$ 3.461,92"), Some(3461.92));
+    assert_eq!(parse_number("1.000"), Some(1000.0));
+    assert_eq!(parse_number("1.000.000"), Some(1000.0));
+    assert_eq!(parse_number("12,345"), Some(12345.0));
+    assert_eq!(parse_number("abc"), None);
+    assert_eq!(convert("1", 3461.92, true), "3.461,92");
+    assert_eq!(convert("3461,92", 3461.92, false), "1.00");
+    assert_eq!(
+        change_text(Some(2.5), Some(3400.0), Some(3300.0)),
+        "▲ 2,50 % · $100,00"
+    );
+    assert_eq!(
+        change_text(Some(-1.0), Some(3300.0), Some(3400.0)),
+        "▼ 1,00 % · $100,00"
+    );
+    assert_eq!(change_text(None, Some(3300.0), Some(3400.0)), "");
+}
+
+#[test]
+fn historial_del_portapapeles_es_solo_ram_y_sin_secretos() {
+    assert!(looks_secret("ghp_abcdefghijklmnopqrstuvwxyz"));
+    assert!(looks_secret("sk_live_1234567890abcdef"));
+    assert!(!looks_secret("https://example.com/clave"));
+    assert!(!looks_secret("2e7b1f6a-1234-5678-9abc-def012345678"));
+    let now = Rc::new(RefCell::new(0.0));
+    let reloj = now.clone();
+    let mut h = History::with_clock(Box::new(move || *reloj.borrow()), 2, 60.0);
+    assert!(!h.add("  "));
+    assert!(h.add("hola"));
+    assert!(h.add("mundo"));
+    assert!(h.add("hola"));
+    assert_eq!(h.items(), ["hola", "mundo"]);
+    *now.borrow_mut() = 61.0;
+    h.prune();
+    assert!(h.items().is_empty());
+}
+
+#[test]
+fn bateria_y_contraseña_de_wifi() {
+    assert!(is_full(BatteryState::Full, 80.0, 100.0));
+    assert!(is_full(BatteryState::Discharging, 99.0, 100.0));
+    assert!(!is_full(BatteryState::Discharging, 98.0, 100.0));
+    let net = |ssid, secure| isla_dinamica::services::network::Net { ssid, secure };
+    assert_eq!(
+        wifi_connect_command(&net("Casa", false), None, &[]),
+        (
+            vec![
+                "nmcli".into(),
+                "device".into(),
+                "wifi".into(),
+                "connect".into(),
+                "Casa".into()
+            ],
+            String::new()
+        )
+    );
+    assert_eq!(
+        wifi_connect_command(&net("Casa", true), None, &[]),
+        (vec![], String::new())
+    );
+    assert_eq!(
+        wifi_connect_command(&net("Casa", true), Some("clave"), &[]),
+        (
+            vec![
+                "nmcli".into(),
+                "--ask".into(),
+                "device".into(),
+                "wifi".into(),
+                "connect".into(),
+                "Casa".into()
+            ],
+            "clave\n".into()
+        )
+    );
+    assert_eq!(
+        wifi_connect_command(&net("Casa", true), None, &["Casa".into()]),
+        (
+            vec![
+                "nmcli".into(),
+                "connection".into(),
+                "up".into(),
+                "id".into(),
+                "Casa".into()
+            ],
+            String::new()
+        )
+    );
+}
+
+#[test]
+fn recordatorios_se_guardan_con_permisos_estrictos() {
+    use isla_dinamica::services::reminders::Store;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("isla-reminders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(&dir);
+    let r = store
+        .add("llamar a Ana en 20 min", None)
+        .expect("recordatorio");
+    assert_eq!(r.text, "llamar a Ana");
+    let path = dir.join("reminders.json");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let recargado = Store::load(&dir);
+    assert!(recargado.items.iter().any(|x| x.id == r.id));
+    assert!(store.tick(r.at + 1.0).iter().any(|(x, _)| x.id == r.id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn usuarios_de_camara_y_microfono() {
+    use isla_dinamica::services::privacy::{camera_users, mic_users_from_json};
+    let proc = std::env::temp_dir().join(format!("isla-proc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&proc);
+    let pid = proc.join("4242");
+    let fd = pid.join("fd");
+    std::fs::create_dir_all(&fd).unwrap();
+    std::fs::write(pid.join("comm"), "chrome\n").unwrap();
+    std::fs::write(fd.join("3"), "").unwrap();
+    // read_link necesita un enlace simbólico, no un archivo normal.
+    let _ = std::fs::remove_file(fd.join("3"));
+    std::os::unix::fs::symlink("/dev/video0", fd.join("3")).unwrap();
+    assert_eq!(camera_users(&proc, 1), ["Chrome"]);
+    let json = r#"[{"corked":false,"media":{"name":"charla"},"properties":{"application.name":"zoom"}},
+                    {"corked":false,"media":{"name":"peak detect"},"properties":{"application.name":"Chrome"}}]"#;
+    assert_eq!(mic_users_from_json(json), ["Zoom"]);
+    let _ = std::fs::remove_dir_all(&proc);
+}
+
+#[test]
+fn nombres_de_apps_y_secuencias_de_intervalos() {
+    assert_eq!(pretty("google-chrome"), "Chrome");
+    assert_eq!(pretty("zoom"), "Zoom");
+    assert_eq!(pretty(""), "Una app");
+    use isla_dinamica::services::intervals;
+    assert_eq!(intervals::DND, 3000);
+    assert_eq!(intervals::NETMON_SAMPLE, 2000);
+    assert_eq!(intervals::NETMON_STATUS, 10_000);
+    assert_eq!(intervals::SYSMON, 3000);
+    assert_eq!(intervals::WEATHER, 1_200_000);
+    assert_eq!(intervals::WEATHER_RETRY, 60_000);
+    assert_eq!(intervals::CLIPBOARD, 60_000);
+    assert_eq!(intervals::AUDIO, 1500);
+    assert_eq!(intervals::DOWNLOADS_ACTIVE, 400);
+}
+
+#[test]
+fn redes_wifi_una_por_nombre_y_la_conectada_primero() {
+    use isla_dinamica::services::network::parse_scan;
+    let out = "\
+ :Casa:40:WPA2\n*:Mi\\:red:55:WPA2\n :Casa:80:WPA2\n :Plaza:90:--\n ::70:WPA2\nrota\n";
+    let nets = parse_scan(out, &["Casa".into()]);
+    let names: Vec<_> = nets.iter().map(|n| (n.ssid.as_str(), n.signal)).collect();
+    assert_eq!(names, [("Mi:red", 55), ("Plaza", 90), ("Casa", 80)]);
+    assert!(nets[0].inuse && !nets[1].secure && nets[2].known);
+}
+
+#[test]
+fn procesos_sumados_por_nombre() {
+    // nombre con paréntesis y espacios; utime 30, stime 20, 10 páginas
+    let line = "42 (a (b) c) S 1 1 1 0 -1 0 0 0 0 0 30 20 0 0 20 0 1 0 5 999 10 0";
+    let parsed = parse_stat(line).unwrap();
+    assert_eq!(parsed, ("a (b) c".to_string(), 50, 40960));
+    let at = std::time::Instant::now();
+    let raw = |secs, ticks: &[(u32, &str, u64)]| Raw {
+        at: at + std::time::Duration::from_secs(secs),
+        cpu: (0, 0),
+        procs: ticks.iter().map(|(p, n, t)| (*p, (n.to_string(), *t, 10))).collect(),
+        mem_total: 1,
+        mem_free: 1,
+        temp: None,
+    };
+    let a = raw(0, &[(1, "chrome", 100), (2, "chrome", 0), (3, "bash", 5)]);
+    let b = raw(2, &[(1, "chrome", 200), (2, "chrome", 60), (3, "bash", 5), (4, "nuevo", 900)]);
+    let t = top(&a, &b);
+    assert_eq!(t[0], ("chrome".to_string(), 80.0, 20));
+    assert_eq!(t.len(), 2, "un proceso recién nacido no tiene con qué compararse");
+}
+
+#[test]
+fn avisos_del_sistema_sin_repetirse_en_diez_minutos() {
+    let mut a = Alerts::default();
+    let hog = vec![("ffmpeg".to_string(), 99.0, 1)];
+    assert!(a.check(0.0, &hog, 50.0, None).is_empty());
+    assert_eq!(a.check(45.0, &hog, 50.0, None).len(), 1);
+    assert!(a.check(50.0, &hog, 50.0, None).is_empty());
+    assert_eq!(a.check(700.0, &hog, 5.0, Some(95.0)).len(), 3);
+    // si deja de acaparar, la cuenta vuelve a empezar
+    a.check(1400.0, &[], 50.0, None);
+    assert!(a.check(1403.0, &hog, 50.0, None).is_empty());
+}
+
+#[test]
+fn descargas_terminadas_canceladas_y_detenidas() {
+    use isla_dinamica::pages::data::{DownloadRow, DownloadsInfo};
+    use isla_dinamica::services::downloads::update;
+    let f = |name: &str, size, mtime| DownloadRow {
+        name: name.into(),
+        path: format!("/d/{name}"),
+        size,
+        mtime,
+        ..Default::default()
+    };
+    let start = vec![f("a.iso.part", 100, 1000.0), f("b.zip.crdownload", 5, 1000.0)];
+    let (one, ev) = update(&DownloadsInfo::default(), start, 1000.0, 1.0);
+    assert!(ev.is_empty() && one.active.len() == 2);
+    let (two, ev) = update(&one, vec![f("a.iso", 300, 1001.0)], 1001.0, 1.0);
+    let kinds: Vec<_> = ev.iter().map(|(k, d)| (*k, d.name.as_str())).collect();
+    assert_eq!(kinds, [("done", "a.iso"), ("cancelled", "b.zip")]);
+    assert_eq!(two.recent.len(), 1);
+    // quieta más de un minuto: detenida, no terminada
+    let (three, ev) = update(&one, vec![f("a.iso.part", 100, 1000.0), f("b.zip.crdownload", 25, 1070.0)], 1070.0, 2.0);
+    assert!(ev.is_empty());
+    assert_eq!((three.stalled.len(), three.active[0].speed), (1, 6.0));
+}
+
+#[test]
+fn weather_parse_open_meteo() {
+    let v = serde_json::json!({
+        "current": {"time": "2026-12-20T14:00", "temperature_2m": 21.4, "apparent_temperature": 22.0,
+                    "relative_humidity_2m": 70, "weather_code": 3, "is_day": 1, "wind_speed_10m": 8.0,
+                    "wind_direction_10m": 90.0, "cloud_cover": 80},
+        "hourly": {"time": ["2026-12-20T14:00", "2026-12-20T15:00", "2026-12-20T16:00"],
+                   "temperature_2m": [21.0, 20.0, 19.0], "weather_code": [3, 61, 61],
+                   "is_day": [1, 1, 0], "precipitation_probability": [10, 60, 80]},
+        "daily": {"time": ["2026-12-20", "2026-12-21", "2026-12-22"],
+                  "weather_code": [3, 61, 0], "temperature_2m_max": [24.0, 23.0, 25.0],
+                  "temperature_2m_min": [15.0, 14.0, 16.0], "precipitation_probability_max": [60, 80, 0],
+                  "precipitation_sum": [2.5, 5.0, 0.0], "sunrise": ["2026-12-20T05:58"],
+                  "sunset": ["2026-12-20T17:49"], "uv_index_max": [7.0]}
+    });
+    let d = isla_dinamica::services::weather::parse(&v, 1.0).unwrap();
+    assert_eq!(d.temp, 21.4);
+    assert_eq!(d.desc, "Nublado");
+    assert_eq!(d.hours.len(), 2); // empieza en la hora siguiente
+    assert_eq!(d.hours[0].hour, "15:00");
+    assert_eq!(d.hours[0].pop, 60);
+    let names: Vec<_> = d.days.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(names, ["Hoy", "Mañana", "Mar"]); // 22-dic-2026 es martes
+    assert_eq!((d.sunrise.as_str(), d.sunset.as_str()), ("05:58", "17:49"));
+    assert_eq!(d.rain_mm, Some(2.5));
+}

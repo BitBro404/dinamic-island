@@ -1,4 +1,6 @@
-"""Qué muestra la píldora cerrada: una sola cosa, la primera activa según su prioridad.
+"""Qué muestra la isla cerrada: la base (hora, fecha y clima) salvo que algo puntual la tape un momento.
+
+Lo que está en curso (música, llamada, pomodoro, descargas…) nunca la tapa: va en burbujas (ui.bubbles).
 
 La decisión es una función pura (`pick_pill`) sobre un `PillState` sencillo, así se puede probar sin GTK.
 Para añadir algo nuevo a la píldora (principio abierto/cerrado):
@@ -18,9 +20,10 @@ class PillState(NamedTuple):
     event: bool = False             # aviso puntual vigente (tarjeta o píldora)
     activities: frozenset = frozenset()
     playing: bool = False           # música sonando (MPRIS)
-    pomodoro: bool = False
-    recording: bool = False
-    timer: bool = False
+    peek: bool = False              # ratón sobre la burbuja de la música
+    tab: bool = False               # en reposo se encoge a una pestaña
+    event_tab: bool = False         # el aviso vigente también se muestra sobre la pestaña
+    look: str = None                # resultado de mirar por la cámara a petición del usuario
 
 
 # (clave, condición) en orden de prioridad: gana la primera cuya condición se cumple.
@@ -28,17 +31,11 @@ PILL_ORDER = (
     ("alert", lambda s: s.alert),
     ("card_hold", lambda s: s.card_hold),
     ("expanded", lambda s: s.hover),
+    ("look", lambda s: s.look),
     ("presence", lambda s: s.presence_warning),
-    ("event", lambda s: s.event),
-    ("call", lambda s: "call" in s.activities),
-    ("media", lambda s: s.playing),
-    ("pomodoro", lambda s: s.pomodoro),
-    ("recording", lambda s: s.recording),
-    ("reminder", lambda s: "reminder" in s.activities),
-    ("deploy", lambda s: "deploy" in s.activities),
-    ("download", lambda s: "download" in s.activities),
-    ("audio", lambda s: "audio" in s.activities),
-    ("timer", lambda s: s.timer),
+    ("event", lambda s: s.event and (s.event_tab or not s.tab)),
+    ("media", lambda s: s.peek),
+    ("tab", lambda s: s.tab and not s.playing and "call" not in s.activities),
     ("idle", lambda s: True),
 )
 

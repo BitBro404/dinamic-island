@@ -9,7 +9,7 @@ import time
 from gi.repository import GLib, Gdk, Gtk
 
 from ..util.proc import dbg
-from .style import DRAG_MIN, GAP
+from .style import DRAG_MIN
 
 
 def nearest_edge(cx, cy, mw, mh):
@@ -18,7 +18,7 @@ def nearest_edge(cx, cy, mw, mh):
     return min(dist, key=dist.get)
 
 
-def dock_xy(edge, pos, w, h, mw, mh, gap=GAP, center=None):
+def dock_xy(edge, pos, w, h, mw, mh, gap=0, center=None):
     """Esquina (x, y) de una isla de w×h pegada a `edge` en la posición relativa `pos` (0–1 a lo largo del
     borde). Con `center` (durante un arrastre) se centra ahí. Nunca se sale de la pantalla."""
     if center is not None:
@@ -78,7 +78,13 @@ class DockMixin:
     def _target_xy(self, w, h):
         mw, mh = self._mon_size()
         center = self.drag["c"] if self.drag and self.drag["moving"] else None
-        return dock_xy(self.core.dock["edge"], self.core.dock["pos"], w, h, mw, mh, GAP, center)
+        return dock_xy(self.core.dock["edge"], self.core.dock["pos"], w, h, mw, mh, center=center)
+
+    def _edge(self):
+        """Borde del que nace la muesca; mientras se arrastra, el más cercano."""
+        if self.drag and self.drag["moving"]:
+            return nearest_edge(*self.drag["c"], *self._mon_size())
+        return self.core.dock["edge"]
 
     def _place(self):
         """Coloca la ventana según el borde al que está pegada (o donde se esté arrastrando)."""
@@ -162,7 +168,7 @@ class DockMixin:
             self._gdrag.set_state(Gtk.EventSequenceState.CLAIMED)   # que ningún botón reciba el clic
             w, h = self.cur
             # en la píldora se agarra por donde se pulsó; si estaba abierta, se cierra bajo el ratón
-            d["off"] = ((d["start"][0] - w / 2, d["start"][1] - h / 2)
+            d["off"] = ((d["start"][0] - self.pad[0] - w / 2, d["start"][1] - self.pad[1] - h / 2)
                         if self.view == "compact" else (0.0, 0.0))
             d["c"] = (self._applied[0] + d["start"][0] - d["off"][0],
                       self._applied[1] + d["start"][1] - d["off"][1])
@@ -174,6 +180,8 @@ class DockMixin:
                 self._hover_src = None
             if self.hover:
                 self._set_hover(False)
+            else:
+                self.refresh()
         ax, ay = self._applied[0] + lx, self._applied[1] + ly
         d["c"] = (ax - d["off"][0], ay - d["off"][1])
         mw, mh = self._mon_size()
@@ -189,7 +197,7 @@ class DockMixin:
         self._set_cursor(None)
         mw, mh = self._mon_size()
         w, h = self.cur
-        x0, y0 = self._last_xy
+        x0, y0 = self._last_xy[0] + self.pad[0], self._last_xy[1] + self.pad[1]
         edge, pos = drop_position(x0 + w / 2, y0 + h / 2, mw, mh)
         dbg("soltada en", edge, round(pos, 2))
         self.core.set_dock(edge, pos)

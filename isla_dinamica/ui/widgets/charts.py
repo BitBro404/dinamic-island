@@ -107,7 +107,7 @@ class TempBar(Gtk.DrawingArea):
             cr.close_path()
 
         bar(0, w)
-        cr.set_source_rgba(1, 1, 1, 0.14)
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.3)
         cr.fill()
         x0, x1 = (lo - wlo) / span * w, (hi - wlo) / span * w
         g = cairo.LinearGradient(0, 0, w, 0)

@@ -11,6 +11,8 @@ class WeatherIcon(Gtk.DrawingArea):
     Con animated=True la lluvia cae, la nieve flota y los rayos del sol giran."""
     SUN, MOON = (1.0, 0.84, 0.04), (0.93, 0.93, 0.95)
     WHITE, GREY, DARK = (0.95, 0.95, 0.97), (0.64, 0.64, 0.68), (0.42, 0.42, 0.46)
+    paper = False          # estilo claro: nubes, luna y nieve más oscuras para que se vean
+    PAPER_CLOUD, PAPER_MOON = (0.62, 0.67, 0.75), (0.40, 0.44, 0.60)
     DROP, BOLT = (0.39, 0.82, 1.0), (1.0, 0.84, 0.04)
 
     def __init__(self, px, animated=False):
@@ -24,6 +26,14 @@ class WeatherIcon(Gtk.DrawingArea):
         if animated:
             self.connect("map", lambda *_: self._start())
             self.connect("unmap", lambda *_: self._stop())
+
+    @classmethod
+    def _white(cls):
+        return cls.PAPER_CLOUD if cls.paper else cls.WHITE
+
+    @classmethod
+    def _moon_rgb(cls):
+        return cls.PAPER_MOON if cls.paper else cls.MOON
 
     def set_kind(self, kind):
         if kind != self.kind:
@@ -62,7 +72,7 @@ class WeatherIcon(Gtk.DrawingArea):
     @staticmethod
     def _moon(cr, cx, cy, r):
         cr.push_group()
-        cr.set_source_rgb(*WeatherIcon.MOON)
+        cr.set_source_rgb(*WeatherIcon._moon_rgb())
         cr.arc(cx, cy, r, 0, 2 * math.pi)
         cr.fill()
         cr.set_operator(cairo.OPERATOR_CLEAR)
@@ -104,7 +114,7 @@ class WeatherIcon(Gtk.DrawingArea):
         cr.stroke()
 
     def _flakes(self, cr):
-        cr.set_source_rgb(*self.WHITE)
+        cr.set_source_rgb(*self._white())
         for i, x in enumerate((0.32, 0.5, 0.68)):
             ph = ((self.t * 0.6 + i * 0.33) % 1.0) if self.animated else (0.3 + 0.35 * (i % 2))
             y = 0.72 + ph * 0.2
@@ -121,7 +131,7 @@ class WeatherIcon(Gtk.DrawingArea):
             self._sun(cr, 0.5, 0.5, 0.2, t)
         elif k == "clear-night":
             self._moon(cr, 0.48, 0.52, 0.27)
-            cr.set_source_rgb(*self.MOON)
+            cr.set_source_rgb(*self._moon_rgb())
             for x, y, r in ((0.8, 0.22, 0.03), (0.86, 0.5, 0.02)):
                 cr.arc(x, y, r * (1 + 0.4 * math.sin(t * 2 + x * 9)), 0, 2 * math.pi)
                 cr.fill()
@@ -130,13 +140,13 @@ class WeatherIcon(Gtk.DrawingArea):
                 self._sun(cr, 0.36, 0.34, 0.15, t)
             else:
                 self._moon(cr, 0.36, 0.34, 0.19)
-            self._cloud(cr, 0.12, 0.14, 0.86, self.WHITE)
+            self._cloud(cr, 0.12, 0.14, 0.86, self._white())
         elif k == "cloudy":
             self._cloud(cr, -0.06, -0.05, 0.78, self.GREY)
-            self._cloud(cr, 0.06, 0.04, 0.92, self.WHITE)
+            self._cloud(cr, 0.06, 0.04, 0.92, self._white())
         elif k == "fog":
             self._cloud(cr, 0.0, -0.1, 0.9, self.GREY)
-            cr.set_source_rgb(*self.WHITE)
+            cr.set_source_rgb(*self._white())
             cr.set_line_width(0.06)
             cr.set_line_cap(cairo.LINE_CAP_ROUND)
             for i, y in enumerate((0.7, 0.82)):
@@ -145,7 +155,7 @@ class WeatherIcon(Gtk.DrawingArea):
                 cr.line_to(0.8 + off - i * 0.04, y)
             cr.stroke()
         elif k == "drizzle":
-            self._cloud(cr, 0.0, -0.14, 0.95, self.WHITE)
+            self._cloud(cr, 0.0, -0.14, 0.95, self._white())
             self._drops(cr, 3, 0.08)
         elif k == "rain":
             self._cloud(cr, 0.0, -0.14, 0.95, self.GREY)
@@ -164,6 +174,6 @@ class WeatherIcon(Gtk.DrawingArea):
             cr.close_path()
             cr.fill()
         elif k == "snow":
-            self._cloud(cr, 0.0, -0.14, 0.95, self.WHITE)
+            self._cloud(cr, 0.0, -0.14, 0.95, self._white())
             self._flakes(cr)
         return False

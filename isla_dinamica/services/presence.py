@@ -1,6 +1,10 @@
 """Sensor de presencia: si no hay nadie frente a la cámara ni teclado/ratón, bloquear y apagar la pantalla."""
+import importlib.util
+import json
 import os
 import random
+import subprocess
+import sys
 import threading
 import time
 
@@ -8,10 +12,11 @@ from gi.repository import GLib, Gio
 
 from ..platform.idle import IdleWatch  # noqa: F401  (se reexporta: tests y Presence la usan desde aquí)
 from ..util.proc import dbg
-from .identity import (MODEL_DIR, MODELS, PROMPT_TIMEOUT, RECENT_INPUT, Gallery, IdentityVerifier,
-                       ModelError, decide, ensure_models, next_sample_time)
+from .identity import (MODEL_DIR, MODELS, PROMPT_TIMEOUT, RECENT_INPUT, Gallery, ModelError,
+                       _valid, decide, ensure_models, next_sample_time)
 
 CHECK_EVERY = 10          # segundos entre revisiones de la cámara mientras estás inactivo
+LEAD = 30                 # si ya te vio, se vuelve a mirar estos segundos antes del aviso
 _HELD = ("paused", "off_hours")
 
 
@@ -39,6 +44,7 @@ _LABELS = {"off": "Apagado", "no_cv": "Sin OpenCV", "off_hours": "Fuera de horar
            "locked": "Bloqueado", "lock_failed": "No se pudo bloquear", "other": "Otra persona",
            "confirm": "¿Eras tú?"}
 LOCK_FAILED = "No se pudo bloquear la sesión: la pantalla sigue encendida"
+LOOK_ME_SECS = 2.5        # cuánto dura la cara 😉 en la burbuja
 
 
 def presence_label(state):
@@ -56,6 +62,7 @@ class PresenceLogic:
         self.last_face = float("-inf")
         self.last_check = float("-inf")
         self.seen = False
+        self.confirmed = False        # la última revisión te vio de verdad (no por duda ni cámara ocupada)
         self.paused = 0
         self.locked = False
         self.state = "active"
@@ -70,6 +77,7 @@ class PresenceLogic:
     def face(self, now, seen, busy=False):
         self.last_check = now
         self.seen = bool(seen or busy)
+        self.confirmed = bool(seen) and not busy
         if self.seen:
             self.last_face = now
 
@@ -103,7 +111,9 @@ class PresenceLogic:
         return self.state
 
     def needs_check(self, now):
-        return self.state in ("watching", "present", "warning") and now - self.last_check >= CHECK_EVERY
+        # ya te vio: no hace falta mirar otra vez hasta poco antes del aviso
+        every = max(CHECK_EVERY, self.minutes * 60 - self.warn - LEAD) if self.confirmed else CHECK_EVERY
+        return self.state in ("watching", "present", "warning") and now - self.last_check >= every
 
     def seconds_left(self, now):
         if self.idle_since is None or self.locked or self.state in _HELD:
@@ -136,21 +146,34 @@ class FaceDetector:
                 except self.cv.error:
                     pass
 
+    def _cascades(self):
+        names = ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml")
+        return [p for p in (os.path.join(self.cascade_dir, n) for n in names) if os.path.exists(p)]
+
     def available(self):
+        """¿Se puede mirar? Sin importar OpenCV: cv2 + numpy ocupan ≈120 MB y solo hacen falta al mirar."""
         if self.cv:
             self._load_yunet()
             return True
+        if importlib.util.find_spec("cv2") is None or not self._cascades():
+            self.error = self.INSTALL
+            return False
+        self.error = None
+        return True
+
+    def load(self):
+        """Importa OpenCV y carga los clasificadores; solo en el proceso que va a usar la cámara."""
+        if self.cv:
+            self._load_yunet()
+            return True
+        if not self.available():
+            return False
         try:
             import cv2
         except ImportError:
             self.error = self.INSTALL
             return False
-        haar = []
-        for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
-            path = os.path.join(self.cascade_dir, name)
-            c = cv2.CascadeClassifier(path) if os.path.exists(path) else None
-            if c is not None and not c.empty():
-                haar.append(c)
+        haar = [c for c in (cv2.CascadeClassifier(p) for p in self._cascades()) if not c.empty()]
         if not haar:
             self.error = self.INSTALL
             return False
@@ -160,6 +183,8 @@ class FaceDetector:
 
     def faces(self, frame):
         """Caras detectadas en una imagen: filas [x, y, w, h, …] (YuNet añade puntos y score)."""
+        if not self.load():
+            return []
         cv2 = self.cv
         if self.yunet is not None:
             h, w = frame.shape[:2]
@@ -182,7 +207,7 @@ class FaceDetector:
     def capture(self, frame=None):
         """(imagen, caras) con una sola apertura de cámara; sin imagen y sin datos → (None, [])."""
         if frame is None:
-            if not self.available():
+            if not self.load():
                 return None, []
             cv2 = self.cv
             cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
@@ -207,12 +232,118 @@ class FaceDetector:
                 cap.release()
         try:
             return frame, self.faces(frame)
-        except cv2.error:
+        except Exception:
             return frame, []
 
     def detect(self):
         frame, faces = self.capture()
         return None if frame is None else bool(faces)
+
+
+class Shot:
+    """Captura hecha en el worker. Hace de «frame» opaco para Presence: la isla nunca tiene la
+    imagen completa, solo lo calculado y, si hay que preguntar, una miniatura en RAM."""
+    __slots__ = ("label", "feature", "sample", "thumb")
+
+    def __init__(self, data):
+        self.label, self.feature = data.get("label"), data.get("feature")
+        self.sample, self.thumb = data.get("sample"), data.get("thumb")
+
+
+def _run_worker(req, timeout):
+    """Lanza `camera_worker` con un Python aislado (-I), entorno mínimo y PATH fijo."""
+    pkg_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    code = (f"import sys; sys.path.insert(0, {pkg_parent!r}); "
+            "from isla_dinamica.services.camera_worker import main; main()")
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.path.expanduser("~")}
+    out = subprocess.run([sys.executable, "-I", "-c", code], input=json.dumps(req), capture_output=True,
+                         text=True, timeout=timeout, env=env, check=False)
+    return json.loads(out.stdout) if out.stdout.strip() else None
+
+
+def _is_faces(v):
+    return isinstance(v, list) and all(
+        isinstance(f, list) and all(isinstance(x, (int, float)) for x in f) for f in v)
+
+
+class WorkerDetector(FaceDetector):
+    """FaceDetector que mira en un proceso aparte: OpenCV y numpy (≈122 MB) no viven en la isla."""
+    TIMEOUT = 15
+    BAD = "Respuesta inválida de la cámara"
+
+    def __init__(self, gallery_path=None, device=0, cascade_dir=FaceDetector.CASCADES, run=None,
+                 sface=lambda: None):
+        super().__init__(device, cascade_dir)
+        self.gallery_path = gallery_path or Gallery().path
+        self.run, self.sface = run or _run_worker, sface
+
+    def load(self):
+        return self.available()
+
+    def capture(self, frame=None):
+        if not self.available():
+            return None, []
+        req = {"op": "capture", "device": self.device, "gallery": self.gallery_path, "sface": self.sface()}
+        try:
+            r = self.run(req, self.TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.error = "La cámara no respondió a tiempo"
+            return None, []
+        except (OSError, ValueError) as e:
+            self.error = str(e)
+            return None, []
+        if not isinstance(r, dict):
+            self.error = self.BAD
+            return None, []
+        seen, faces = r.get("seen"), r.get("faces")
+        if seen is None:
+            self.error = r.get("error") if isinstance(r.get("error"), str) else self.BAD
+            return None, []
+        if not isinstance(seen, bool) or not _is_faces(faces):
+            self.error = self.BAD
+            return None, []
+        self.error = None
+        return Shot(r), faces
+
+
+class WorkerIdentity:
+    """Identidad con la misma interfaz que IdentityVerifier, pero el cálculo lo hizo el worker."""
+
+    def __init__(self, gallery, model_path=None, check=None, model_ok=None):
+        self.gallery, self.error = gallery, None
+        self.model_path = model_path or os.path.join(MODEL_DIR, MODELS["sface"][0])
+        self._check = check or (lambda p: _valid(p, MODELS["sface"][1], MODELS["sface"][2]))
+        self._model_ok, self._seen, self._ok = model_ok, None, False
+
+    def model_ok(self):
+        """SHA-256 del modelo (38 MB) solo cuando cambia el archivo, no en cada revisión."""
+        if self._model_ok is not None:
+            return self._model_ok()
+        try:
+            st = os.stat(self.model_path)
+        except OSError:
+            return False
+        key = (st.st_size, st.st_mtime_ns)
+        if key != self._seen:
+            self._seen, self._ok = key, bool(self._check(self.model_path))
+        return self._ok
+
+    def sface(self):
+        return self.model_path if self.model_ok() else None
+
+    def has_recognizer(self):
+        return self.model_ok()
+
+    def available(self):
+        return self.gallery.enrolled and self.model_ok()
+
+    def inspect(self, shot, faces):
+        if isinstance(shot, Shot) and shot.label:
+            return shot.label, shot.feature
+        return "unknown", None
+
+    def enroll_feature(self, shot, faces):
+        return shot.sample if isinstance(shot, Shot) else None
 
 
 def _session_bus():
@@ -248,7 +379,6 @@ class Presence:
         from .privacy import camera_users
         self.cfg, self.on_change, self.on_lock = config, on_change, on_lock
         self.enabled, self.in_call = enabled, in_call
-        self.detector = detector or FaceDetector()
         self.actions = actions or DEFAULT_ACTIONS
         self.clock, self.wall, self.epoch = clock, wall or datetime.now, epoch
         self.camera_busy = camera_busy or (lambda: bool(camera_users()))
@@ -259,11 +389,16 @@ class Presence:
         self.screen_off, self._shown, self.idle = False, None, None
         self.lock_failed = False      # el último intento de bloqueo falló (se limpia al volver a usar el equipo)
         self.gallery = gallery if gallery is not None else Gallery()
-        self.identity = identity if identity is not None else IdentityVerifier(self.gallery)
+        self.identity = identity if identity is not None else WorkerIdentity(self.gallery)
+        # la cámara y OpenCV viven en otro proceso; aquí solo llega el resultado
+        self.detector = detector or WorkerDetector(self.gallery.path,
+                                                   sface=lambda: getattr(self.identity, "sface", lambda: None)())
         self.models, self.models_dir, self.fetch = models, models_dir, fetch
         self.rand = rand or random.random
         self.camera_mutex = threading.Lock()   # nunca dos aperturas de cámara a la vez
         self.enrolling, self.pending_prompt, self.last_input_at = False, None, None
+        # (cara, momento) de la última revisión: lo que enseña la burbuja (ver look_now)
+        self.look = None
         self._sync()
         if start:
             self.idle = IdleWatch(self.check_after(), self._idle, self._active, desktop=desktop, bus=bus)
@@ -294,6 +429,7 @@ class Presence:
         with self.mutex:
             self.logic.input_active(now)
             self.last_input_at = now
+            self.look = None
             was_off, self.screen_off = self.screen_off, False
             self.lock_failed = False
         if was_off:
@@ -341,23 +477,26 @@ class Presence:
                         # sin datos, llamada o pregunta pendiente = presente: nunca bloquear a ciegas
                         lg.face(now, None, True)
                     else:
+                        self.look = ("checking", now)
+                        self.post(self.on_change)
                         frame, faces = self._capture()
                         seen = None if frame is None else bool(faces)
                         label, feature = None, None
-                        enrolled = bool(seen and self.gallery.enrolled and self.identity is not None and
-                                        self.identity.available())
+                        enrolled = bool(seen and self.recognizes() and self.identity.available())
                         # sin cara sí que es ausencia: solo se pregunta cuando hay una cara dudosa
                         if enrolled:
                             label, feature = self.identity.inspect(frame, faces)
                         use_seen, use_busy = decide(label, seen, seen is None, enrolled)
                         lg.face(now, use_seen, use_busy)
+                        # con duda no se enseña ninguna cara
+                        self.look = None if use_busy else ("me" if use_seen else "away", self.clock())
                         if seen:
                             self.last_seen = self.epoch()
                         if label == "unknown" and feature is not None and frame is not None:
                             self.pending_prompt = {"frame": frame, "feature": feature,
                                                    "expires": now + PROMPT_TIMEOUT, "source": "doubt"}
                     st = lg.step(now, scheduled)
-                elif (scheduled and lg.state not in _HELD and not self.enrolling and
+                elif (scheduled and lg.state not in _HELD and not self.enrolling and self.recognizes() and
                       self.pending_prompt is None and self._daily_due(now) and
                       not (self.in_call() or self.camera_busy())):
                     # muestra diaria: se comparte la captura con la revisión de identidad; nunca se guarda la foto
@@ -382,6 +521,8 @@ class Presence:
                         # sin bloqueo, apagar la pantalla dejaría la sesión abierta a oscuras: no se apaga
                         self.lock_failed = True
                     self.post(self.on_lock)
+                if st in ("locked", "lock_failed", "active", "off_hours", "paused"):
+                    self.look = None
                 if self.lock_failed and st == "locked":
                     st, self.error = "lock_failed", LOCK_FAILED
                 self.state = st
@@ -389,11 +530,18 @@ class Presence:
 
     def _notify(self):
         left = self.seconds_left()
-        key = (self.state, None if left is None else int(left), self.error,
+        key = (self.state, None if left is None else int(left), self.error, self.look_now(),
                None if self.pending_prompt is None else id(self.pending_prompt))
         if key != self._shown:
             self._shown = key
             self.post(self.on_change)
+
+    def look_now(self):
+        """Cara que debe mostrar la burbuja ahora: checking (🙂), me (😉, unos segundos) o away (👻)."""
+        look = self.look
+        if look is None or (look[0] == "me" and self.clock() - look[1] > LOOK_ME_SECS):
+            return None
+        return look[0]
 
     def seconds_left(self):
         if self.state not in ("watching", "present", "warning"):
@@ -401,6 +549,10 @@ class Presence:
         return self.logic.seconds_left(self.clock())
 
     # ── identidad y calibración ──
+    def recognizes(self):
+        """¿Comprueba que eres tú? Con «Reconocer mi rostro» apagado basta con que haya alguien."""
+        return bool(self.conf.get("identity", True) and self.gallery.enrolled and self.identity is not None)
+
     def _daily_due(self, now):
         """¿Toca la muestra del día? Solo con input reciente y modelos listos."""
         return bool(self.gallery.enrolled and self.identity is not None and
@@ -451,11 +603,10 @@ class Presence:
         self._notify()
         result = "No veo a nadie"
         try:
-            paths = ensure_models(fetch=self.fetch, directory=self.models_dir, models=self.models)
+            ensure_models(fetch=self.fetch, directory=self.models_dir, models=self.models)
             if self.identity is None or not self.identity.has_recognizer():
-                import cv2
-                rec = cv2.FaceRecognizerSF.create(paths["sface"], "", backend_id=0, target_id=0)
-                self.identity = IdentityVerifier(self.gallery, recognizer=rec)
+                # recién descargado y aun así no pasa la comprobación
+                raise ModelError("el modelo de reconocimiento no es válido")
             feature = None
             for _ in range(samples):
                 frame, faces = self._capture()
@@ -489,6 +640,9 @@ class Presence:
             return False
         if self.conf.get(key) != value:
             self.conf[key] = value
+            if key == "identity" and not value:
+                with self.mutex:
+                    self.pending_prompt = None
             try:
                 self.cfg.save()
             except OSError:

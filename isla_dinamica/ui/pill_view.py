@@ -1,61 +1,95 @@
 """Vista compacta de la píldora y tarjetas de aviso: construcción de sus widgets y un método por cada cosa que puede mostrar (ver ui.pill.PILL_ORDER)."""
 import re
-import time
 
-from gi.repository import Gtk, Pango
+from gi.repository import Gtk
 
-from ..services.downloads import fmt_size
-from ..services.pomodoro import Pomodoro
-from ..util.fmt import fmt_secs, hm
-from .gtk import button, icon, label, set_accent
+from ..util.fmt import fecha_corta, fmt_secs, hm
+from .gtk import button, icon, label, set_accent, set_class
 from .gtk import icon_name as resolve_name   # «icon_name» ya es nombre de variable aquí
-from .style import H, W_CARD, W_EXP
+from .style import H, TAB_LEN, TAB_THICK, W_CARD, W_EXP, W_SIDE
 from .widgets.art import Art, GREEN
-from .widgets.audio import Equalizer
 from .widgets.charts import PrivacyDots
 from .widgets.weather_icon import WeatherIcon
+
+# cara de la burbuja de Presencia según lo que ve la cámara
+LOOK_FACES = {"checking": "🙂", "me": "😉", "away": "👻"}
 
 
 class PillViewMixin:
     """Construye la píldora compacta, la tarjeta y la alarma, y las rellena. Lo usa IslandWindow."""
+    _tab_dot = None      # ¿lengüeta en rojo? (avisos sin leer)
 
     def _build_compact(self):
-        box = self.c_box = Gtk.Box(spacing=9, margin_start=14, margin_end=14)
-        self.c_time = label("", "c-time", ellipsize=False)     # la hora, siempre a la vista
-        self.c_time.set_no_show_all(True)
-        box.pack_start(self.c_time, False, False, 0)
-        self.c_left = Gtk.Stack()
-        self.c_icon = Gtk.Image()
-        self.c_art = Art(22, 6)
-        self.c_left.add_named(self.c_icon, "icon")
-        self.c_left.add_named(self.c_art, "art")
-        box.pack_start(self.c_left, False, False, 0)
-        self.c_center = Gtk.Stack(hexpand=True)
-        self.c_label = label("", "c-text")
-        self.c_level = Gtk.LevelBar(valign=Gtk.Align.CENTER, min_value=0, max_value=1)
-        for off in ("low", "high", "full"):
-            self.c_level.remove_offset_value(off)
-        self.c_center.add_named(self.c_label, "label")
-        self.c_center.add_named(self.c_level, "level")
-        box.pack_start(self.c_center, True, True, 0)
-        self.c_right = Gtk.Stack()
-        self.c_rlabel = label("", "c-text", xalign=1.0, ellipsize=False)
-        self.c_eq = Equalizer()
-        self.c_eq.levels_fn = lambda: self.core.audio.levels if self.core.feature("audio") else None
+        """La base: hora, fecha y clima. En un borde lateral se apila, siempre con el texto derecho."""
+        box = self.c_box = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                                   margin_start=16, margin_end=16)
+        self.c_time = label("", "b-time", xalign=0.5, ellipsize=False)
+        self.c_date = label("", "b-text", xalign=0.5, ellipsize=False)
+        self.c_wicon = WeatherIcon(20)
+        self.c_temp = label("", "b-text", xalign=0.5, ellipsize=False)
+        self.c_unread = icon("preferences-system-notifications-symbolic")
+        set_accent(self.c_unread, "red")
+        self.c_dots = PrivacyDots()
+        self.c_seps = [Gtk.Separator(halign=Gtk.Align.CENTER) for _ in range(2)]      # solo en vertical
+        for sep in self.c_seps:
+            sep.get_style_context().add_class("b-sep")
+        for lb in (self.c_time, self.c_date, self.c_temp):
+            lb.set_justify(Gtk.Justification.CENTER)
+        for w in (self.c_time, self.c_seps[0], self.c_date, self.c_seps[1], self.c_wicon, self.c_temp,
+                  self.c_unread, self.c_dots):
+            box.pack_start(w, False, False, 0)
+        for w in (*self.c_seps, self.c_wicon, self.c_temp, self.c_unread, self.c_dots):
+            w.set_no_show_all(True)
         self._eq_art = object()     # carátula de la que salió el color actual
         self._art_color = GREEN
         self._glow = 0.0            # brillo del borde (sigue el volumen)
         self._glow_tick = None
         self._glow_drawn = 0.0
-        self.c_right.add_named(self.c_rlabel, "label")
-        self.c_right.add_named(self.c_eq, "eq")
-        self.c_dots = PrivacyDots()           # puntos de privacidad: en el extremo derecho
-        self.c_dots.set_no_show_all(True)
-        box.pack_end(self.c_dots, False, False, 0)
-        box.pack_end(self.c_right, False, False, 0)
-        self.c_wicon = WeatherIcon(18)
-        self.c_wicon.set_no_show_all(True)
-        box.pack_end(self.c_wicon, False, False, 0)
+        return box
+
+    def _build_note(self):
+        """Aviso corto: hora, icono, texto o nivel y un dato a la derecha."""
+        box = Gtk.Box(spacing=9, margin_start=16, margin_end=16)
+        self.n_time = label("", "c-time", ellipsize=False)
+        box.pack_start(self.n_time, False, False, 0)
+        self.n_icon = Gtk.Image()
+        box.pack_start(self.n_icon, False, False, 0)
+        self.n_center = Gtk.Stack(hexpand=True)
+        self.n_label = label("", "c-text")
+        self.n_level = Gtk.LevelBar(valign=Gtk.Align.CENTER, min_value=0, max_value=1)
+        for off in ("low", "high", "full"):
+            self.n_level.remove_offset_value(off)
+        self.n_center.add_named(self.n_label, "label")
+        self.n_center.add_named(self.n_level, "level")
+        box.pack_start(self.n_center, True, True, 0)
+        self.n_right = label("", "c-text", xalign=1.0, ellipsize=False)
+        self.n_right.set_no_show_all(True)
+        box.pack_end(self.n_right, False, False, 0)
+        return box
+
+    def _build_media(self):
+        """Lo que crece al pasar el ratón por la burbuja de la música: título y controles."""
+        c = self.core
+        box = self.p_box = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER, margin_start=14, margin_end=14,
+                                   margin_top=8, margin_bottom=8)
+        info = self.p_info = Gtk.Box(spacing=10)
+        self.p_art = Art(40, 10)
+        self.p_art.set_halign(Gtk.Align.CENTER)
+        info.pack_start(self.p_art, False, False, 0)
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.p_title = label("", "subtitle")
+        self.p_artist = label("", "artist")
+        txt.pack_start(self.p_title, False, False, 0)
+        txt.pack_start(self.p_artist, False, False, 0)
+        info.pack_start(txt, True, True, 0)
+        box.pack_start(button("row", info, lambda: self._set_hover(True), "Abrir Inicio"), True, True, 0)
+        row = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.p_play = icon("media-playback-pause-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
+        for img, cmd, tip in ((icon("media-skip-backward-symbolic"), "Previous", "Anterior"),
+                              (self.p_play, "PlayPause", "Pausar o reanudar"),
+                              (icon("media-skip-forward-symbolic"), "Next", "Siguiente")):
+            row.pack_start(button("ctrl", img, lambda cmd=cmd: c.media_cmd(cmd), tip), False, False, 0)
+        box.pack_start(row, False, False, 0)
         return box
 
     def _build_card(self):
@@ -86,6 +120,17 @@ class PillViewMixin:
         self.card_hold = False
         self.core.refresh()
 
+    def _build_look(self):
+        """Burbuja de Presencia: un rostro y, si no te ve, la cuenta atrás hasta el bloqueo."""
+        self.l_box = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.l_face = Gtk.Label()
+        self.l_left = Gtk.Label()
+        set_accent(self.l_left, "red")
+        self.l_left.set_no_show_all(True)
+        self.l_box.pack_start(self.l_face, False, False, 0)
+        self.l_box.pack_start(self.l_left, False, False, 0)
+        return self.l_box
+
     def _build_alert(self):
         box = Gtk.Box(spacing=12, margin_start=18, margin_end=14)
         a = icon("alarm-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
@@ -108,74 +153,36 @@ class PillViewMixin:
         o = Gtk.Orientation.VERTICAL if v else Gtk.Orientation.HORIZONTAL
         self.outer.set_orientation(o)
         self.bub_box.set_orientation(o)
-        b = self.c_box
-        b.set_orientation(Gtk.Orientation.VERTICAL if v else Gtk.Orientation.HORIZONTAL)
-        b.set_margin_start(0 if v else 14)
-        b.set_margin_end(0 if v else 14)
-        b.set_margin_top(12 if v else 0)
-        b.set_margin_bottom(12 if v else 0)
-        self.c_center.set_hexpand(not v)
-        self.c_center.set_vexpand(v)
-        self.c_level.set_orientation(Gtk.Orientation.VERTICAL if v else Gtk.Orientation.HORIZONTAL)
-        self.c_level.set_inverted(v)
-        self.c_level.set_halign(Gtk.Align.CENTER if v else Gtk.Align.FILL)
-        self.c_level.set_valign(Gtk.Align.FILL if v else Gtk.Align.CENTER)
+        self.c_box.set_orientation(o)
+        self.c_box.set_spacing(5 if v else 10)
+        self.c_box.set_margin_start(0 if v else 16)
+        self.c_box.set_margin_end(0 if v else 16)
+        self.c_box.set_margin_top(14 if v else 0)
+        self.c_box.set_margin_bottom(14 if v else 0)
+        set_class(self.c_box, "side", v)
+        self.p_box.set_orientation(o)
+        self.p_info.set_orientation(o)
+        for lb in (self.p_title, self.p_artist):
+            lb.set_xalign(0.5 if v else 0.0)
 
-    def _vtext(self, lb, text, maxc):
-        """Pone el texto de la píldora; en vertical lo gira o lo apila para que quepa."""
-        ell = lb is self.c_label
-        if not self.vertical:
-            lb.set_angle(0)
-            lb.set_justify(Gtk.Justification.LEFT)
-            lb.set_ellipsize(Pango.EllipsizeMode.END if ell else Pango.EllipsizeMode.NONE)
-            lb.set_text(text)
-            return
-        lb.set_ellipsize(Pango.EllipsizeMode.NONE)   # GTK ignora el giro si hay elipsis
-        lb.set_justify(Gtk.Justification.CENTER)
-        hmm = re.fullmatch(r"(\d{1,2}):(\d{2})(?: ?[ap]m)?", text)
-        if hmm:                                      # hora o temporizador: 14 / 05
-            lb.set_angle(0)
-            lb.set_text(f"{hmm.group(1)}\n{hmm.group(2)}")
-        elif len(text) <= 3:
-            lb.set_angle(0)
-            lb.set_text(text)
-        else:
-            lb.set_angle(90)
-            lb.set_text(text if len(text) <= maxc else text[:maxc - 1].rstrip() + "…")
-
-    def _compact(self, left=None, icon_name=None, accent=None, text="", level=None,
-                 right=None, right_text="", right_accent=None, xalign=0.0, text_accent=None, wkind=None,
-                 clock=True):
-        self.c_time.set_visible(clock)
-        if clock:
-            self._vtext(self.c_time, hm(), 8)
-        self.c_wicon.set_visible(wkind is not None)
-        if wkind:
-            self.c_wicon.set_kind(wkind)
-        if left == "icon":
-            self.c_icon.set_from_icon_name(resolve_name(icon_name), Gtk.IconSize.MENU)
-            set_accent(self.c_icon, accent)
-        if left:
-            self.c_left.set_visible_child_name(left)
-        self.c_left.set_visible(left is not None)
+    def _note(self, icon_name=None, accent=None, text="", level=None, right_text="", right_accent=None,
+              text_accent=None):
+        self.n_time.set_text(hm())
+        self.n_icon.set_from_icon_name(resolve_name(icon_name), Gtk.IconSize.MENU)
+        set_accent(self.n_icon, accent)
         if level is not None:
-            self.c_level.set_value(level)
-            self.c_center.set_visible_child_name("level")
+            self.n_level.set_value(level)
         else:
-            self._vtext(self.c_label, text, 16)
-            self.c_label.set_xalign(0.5 if self.vertical else xalign)
-            set_accent(self.c_label, text_accent)
-            self.c_center.set_visible_child_name("label")
-        if right == "label":
-            self._vtext(self.c_rlabel, right_text, 10)
-            set_accent(self.c_rlabel, right_accent)
-        if right:
-            self.c_right.set_visible_child_name(right)
-        self.c_right.set_visible(right is not None)
+            self.n_label.set_text(text)
+            set_accent(self.n_label, text_accent)
+        self.n_center.set_visible_child_name("label" if level is None else "level")
+        self.n_right.set_text(right_text)
+        set_accent(self.n_right, right_accent)
+        self.n_right.set_visible(bool(right_text))
 
     def _fit(self, lo, hi):
-        """Ancho de la píldora compacta según su contenido natural, entre `lo` y `hi`."""
-        self._show("compact", (max(lo, min(hi, self._natural("compact", 0) + 4)), H))
+        """Ancho del aviso corto según su contenido natural, entre `lo` y `hi`."""
+        self._show("note", (max(lo, min(hi, self._natural("note", 0) + 4)), H))
 
     def _pill_alert(self, c, now, m, timer_left):
         self.a_sub.set_text(f"Temporizador de {fmt_secs(c.timer_total)}")
@@ -189,103 +196,69 @@ class PillViewMixin:
         self._show(self.page, (W_EXP, min(580, self._natural(self.page, W_EXP))))
 
     def _pill_presence(self, c, now, m, timer_left):
-        self._shown = {a["key"] for a in self._acts}          # cuenta atrás antes de bloquear: lo primero
-        self._compact("icon", "view-reveal-symbolic", "orange", text="Nadie frente a la pantalla",
-                      text_accent="orange", right="label",
-                      right_text=fmt_secs(c.presence.seconds_left() or 0), right_accent="orange")
+        self._note("view-reveal-symbolic", "orange", text="Nadie frente a la pantalla", text_accent="orange",
+                   right_text=fmt_secs(c.presence.seconds_left() or 0), right_accent="orange")
         self._fit(260, 380)
 
     def _pill_event(self, c, now, m, timer_left):
-        self._shown = {a["key"] for a in self._acts}          # durante un aviso, sin burbujas
         self._show_event(c.event)
 
-    def _pill_call(self, c, now, m, timer_left):
-        self._shown = {"call"}
-        self._compact("icon", "call-start-symbolic", "green",
-                      text=f"En llamada · {fmt_secs(time.monotonic() - c.audio.call_since)}", text_accent="green",
-                      right="eq")
-        self.c_eq.color = GREEN
-        self._fit(200, 360)
-        return True
-
     def _pill_media(self, c, now, m, timer_left):
-        self._shown = {"media"}
-        self._compact("art", text=m["title"], right="eq")
-        self._show("compact", (300 + self._tw(), H))
-        return True
+        self.p_art.set_pixbuf(c.art)
+        self.p_title.set_text(m["title"])
+        self.p_artist.set_text(m.get("artist") or "")
+        self.p_play.set_from_icon_name(resolve_name("media-playback-pause-symbolic" if m["playing"] else
+                                                    "media-playback-start-symbolic"), Gtk.IconSize.LARGE_TOOLBAR)
+        if self.view == "media":
+            return
+        # nunca más pequeña que la isla con sus burbujas: el ratón debe quedar dentro o se abriría y cerraría sola
+        w, h = self.target
+        if self.vertical:
+            self._show("media", (200, max(h, self._natural("media", 200))))
+        else:
+            self._show("media", (max(w, 360), self._natural("media", max(w, 360))))
 
-    def _pill_pomodoro(self, c, now, m, timer_left):
-        p = c.pomo
-        acc = "red" if p.phase == "work" else "green"
-        self._shown = {"pomo"}
-        self._compact("icon", "timer-symbolic", acc,
-                      text=f"{Pomodoro.LABEL[p.phase]}  {fmt_secs(p.left())}", text_accent=acc,
-                      right="label" if not p.running else None, right_text="En pausa")
-        self._fit(190, 360)
+    def _pill_look(self, c, now, m, timer_left):
+        """Presencia mira por la cámara: 🙂 comprobando, 😉 eres tú, 👻 no estás (con cuenta atrás)."""
+        look = c.presence.look_now()
+        self.l_face.set_markup(f'<span size="17000">{LOOK_FACES.get(look, LOOK_FACES["checking"])}</span>')
+        left = c.presence.seconds_left() if look == "away" else None
+        self.l_left.set_visible(left is not None)
+        if left is not None:
+            self.l_left.set_text(fmt_secs(left))
+        self.l_box.set_orientation(Gtk.Orientation.VERTICAL if self.vertical else Gtk.Orientation.HORIZONTAL)
+        long = 96 if left is not None else H
+        self._show("look", (H, long) if self.vertical else (long, H))
 
-    def _pill_recording(self, c, now, m, timer_left):
-        self._shown = {"rec"}
-        self._compact("icon", "media-record-symbolic", "red", text="Grabando", text_accent="red",
-                      right="label", right_text=fmt_secs(c.recorder.elapsed()), right_accent="red")
-        self._show("compact", (190 + self._tw(), H))
-
-    def _pill_reminder(self, c, now, m, timer_left):
-        self._shown = {"reminder"}
-        r = c.reminders.next()
-        self._compact("icon", "alarm-symbolic", "blue", text=r["text"],
-                      right="label", right_text=fmt_secs(max(0, r["at"] - time.time())), right_accent="blue")
-        self._fit(200, 380)
-
-    def _pill_deploy(self, c, now, m, timer_left):
-        self._shown = {"deploy"}
-        act = c.deploys.active()
-        d, more = act[0], len(act) - 1
-        self._compact("icon", "emblem-synchronizing-symbolic", "orange",
-                      text=f"{d['name']} · {d['env']}" + (f" (+{more})" if more else ""),
-                      right="label", right_text=fmt_secs(time.time() - d["created"]), right_accent="orange")
-        self._fit(220, 420)
-
-    def _pill_download(self, c, now, m, timer_left):
-        self._shown = {"download"}
-        d = c.downloads.main()
-        n = len(c.downloads.active)
-        rate = f"{fmt_size(int(d['speed']))}/s" if d["speed"] > 1024 else fmt_size(d["size"])
-        self._compact("icon", "folder-download-symbolic", "blue",
-                      text=d["name"] + (f" (+{n - 1})" if n > 1 else ""),
-                      right="label", right_text=rate, right_accent="blue")
-        self._show("compact", (300 + self._tw(), H))
-
-    def _pill_audio(self, c, now, m, timer_left):
-        self._shown = {"audio"}
-        outs = c.audio.outputs
-        self._compact("icon", "audio-speakers-symbolic", None,
-                      text=outs[0] + (f" (+{len(outs) - 1})" if len(outs) > 1 else ""), right="eq")
-        self.c_eq.color = GREEN
-        self._fit(190, 340)
-        return True
-
-    def _pill_timer(self, c, now, m, timer_left):
-        self._shown = {"timer"}
-        self._compact("icon", "alarm-symbolic", "orange", text=fmt_secs(timer_left), xalign=0.5,
-                      text_accent="orange")
-        self._show("compact", (170 + self._tw(), H))
+    def _pill_tab(self, c, now, m, timer_left):
+        """Escondida (estilo NUSA): solo una lengüeta pegada al borde; se abre al poner el puntero encima.
+        Sin burbujas: lo que está en marcha se ve al abrirla. Avisos sin leer: la lengüeta en rojo."""
+        if self._tab_dot != (c.unread > 0):
+            self._tab_dot = c.unread > 0
+            self.queue_draw()
+        self._show("tab", (TAB_THICK, TAB_LEN) if self.vertical else (TAB_LEN, TAB_THICK))
 
     def _pill_idle(self, c, now, m, timer_left):
-        """En reposo: la hora, un punto rojo si hay avisos sin leer y la temperatura."""
-        dot = c.unread > 0
+        """La base, siempre a la vista: hora, fecha y clima; y un punto rojo si hay avisos sin leer."""
         wd = c.weather.data if c.feature("weather") else None
-        self._compact("icon" if dot else None, "preferences-system-notifications-symbolic", "red",
-                      text=hm(), xalign=0.5 if not wd else 0.0,
-                      right="label" if wd else None, right_text=f"{wd['temp']:.0f}°" if wd else "",
-                      wkind=wd.get("kind") if wd else None, clock=False)
-        low = (209 if dot else 189) if wd else (150 if dot else 130)
-        self._show("compact", (max(low, self._natural("compact", 0) + 4), H))
-
-    def _tw(self):
-        """Ancho extra de la hora en la píldora horizontal (para los tamaños fijos)."""
-        if self.vertical or not self.c_time.get_visible():
-            return 0
-        return self.c_time.get_preferred_width()[1] + 9
+        stack = (lambda t: re.sub("[: ]", "\n", t)) if self.vertical else str
+        self.c_time.set_text(stack(hm()))
+        self.c_date.set_text(stack(fecha_corta()))
+        self.c_seps[0].set_visible(self.vertical)
+        self.c_seps[1].set_visible(bool(self.vertical and wd))
+        self.c_wicon.set_visible(bool(wd))
+        self.c_temp.set_visible(bool(wd))
+        if wd:
+            self.c_wicon.set_kind(wd.get("kind") or "cloudy")
+            self.c_temp.set_text(f"{wd['temp']:.0f}°" + ("" if self.vertical else "C"))
+        self.c_unread.set_visible(c.unread > 0)
+        dev = c.dev.pending and (c.feature("github") or c.feature("git"))
+        self.c_dots.set_state(c.privacy.cam, c.privacy.mic, dev)
+        self.c_dots.set_visible(bool(c.privacy.cam or c.privacy.mic or dev))
+        if self.vertical:
+            self._show("compact", (W_SIDE, self._natural("compact", W_SIDE)))
+        else:
+            self._show("compact", (self._natural("compact", 0), H))
 
     def _show_event(self, ev):
         if ev["kind"] == "card":
@@ -311,12 +284,10 @@ class PillViewMixin:
             ic = ("audio-volume-muted-symbolic" if muted or v == 0 else
                   "audio-volume-low-symbolic" if v < 0.34 else
                   "audio-volume-medium-symbolic" if v < 0.67 else "audio-volume-high-symbolic")
-            self._compact("icon", ic, level=0 if muted else min(v, 1.0), right="label",
-                          right_text="Silencio" if muted else f"{round(v * 100)}%")
-            self._show("compact", (290 + self._tw(), H))
+            self._note(ic, level=0 if muted else min(v, 1.0),
+                       right_text="Silencio" if muted else f"{round(v * 100)}%")
+            self._fit(330, 330)
         else:
-            self._compact("icon", ev.get("icon"), ev.get("accent"), text=ev.get("text", ""),
-                          right="label" if ev.get("right") else None, right_text=ev.get("right", ""),
-                          right_accent=ev.get("right_accent"))
-            nat = self._natural("compact", 0)
-            self._show("compact", (max(200, min(400, nat + 4)), H))
+            self._note(ev.get("icon"), ev.get("accent"), text=ev.get("text", ""), right_text=ev.get("right") or "",
+                       right_accent=ev.get("right_accent"))
+            self._fit(200, 400)

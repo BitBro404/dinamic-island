@@ -10,7 +10,11 @@ from gi.repository import GLib
 CONFIG_PATH = os.path.join(GLib.get_user_config_dir(), "isla-dinamica", "config.json")
 
 
+STYLES = ("A", "B", "C", "D")     # estilos de «Apariencia» (ui/skins.py)
+
+
 DEFAULTS = {"city": None,
+            "style": "B",
             "dock": {"edge": "top", "pos": 0.5},
             "features": {},       # función → activada (las que no aparecen están activadas)
             "collapsed": [],      # secciones plegadas (p. ej. «gh_merged»)
@@ -22,11 +26,11 @@ DEFAULTS = {"city": None,
             "pomodoro": {"work": 25, "short": 5, "long": 15, "every": 4, "auto": True},
             # sensor de presencia: minutos sin nadie, aviso previo (s), pausa (epoch) y horario (0 = lunes)
             "presence": {"minutes": 5, "warn": 30, "paused_until": 0, "start": "08:00", "end": "18:00",
-                         "days": [0, 1, 2, 3, 4]}}
+                         "days": [0, 1, 2, 3, 4], "identity": True}}
 
 
 # funciones que vienen apagadas hasta que el usuario las encienda (el resto viene encendido)
-FEATURE_DEFAULTS = {"presence": False}
+FEATURE_DEFAULTS = {"presence": False, "tab_hide": False, "long_cmd": False}
 
 
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")      # nombre de usuario de GitHub
@@ -44,6 +48,7 @@ _PRESENCE_OK = {"minutes": lambda v: _num(v, 1, 60) and v == int(v),
                 "warn": lambda v: _num(v, 0, 120),
                 "paused_until": lambda v: _num(v, 0, float("inf")),
                 "start": _hhmm, "end": _hhmm,
+                "identity": lambda v: isinstance(v, bool),      # reconocer el rostro del usuario
                 "days": lambda v: isinstance(v, list) and len(set(v)) == len(v) and
                 all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6 for d in v)}
 
@@ -82,6 +87,8 @@ class Config:
             with open(CONFIG_PATH, encoding="utf-8") as f:
                 loaded = json.load(f)
             self.data["city"] = loaded.get("city") or None
+            if loaded.get("style") in STYLES:
+                self.data["style"] = loaded["style"]
             # «dock» no se carga: la isla siempre arranca arriba y centrada (se puede mover durante la sesión)
             self.data["features"] = {k: v for k, v in (loaded.get("features") or {}).items()
                                      if isinstance(v, bool)}

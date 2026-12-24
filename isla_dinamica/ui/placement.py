@@ -39,6 +39,8 @@ class LayerShellPlacement:
         L.set_namespace(win, "isla-dinamica")
         L.set_monitor(win, monitor)
         L.set_layer(win, L.Layer.OVERLAY)
+        # -1: sin reservar sitio y sin apartarse del panel, para poder tocar el borde de la pantalla
+        L.set_exclusive_zone(win, -1)
         L.set_keyboard_mode(win, L.KeyboardMode.ON_DEMAND)
 
     def reset(self):

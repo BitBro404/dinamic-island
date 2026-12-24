@@ -15,7 +15,8 @@ from isla_dinamica.platform.screen import METHODS as SCREEN, SHELL_BUS  # noqa: 
 
 GNOME = detect({"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "w", "XDG_CURRENT_DESKTOP": "GNOME"})
 TOOLS = Tools(which=lambda c: None, has_name=lambda n: n == SHELL_BUS,
-              has_schema=lambda s: False, notif_server=lambda: "gnome-shell")
+              has_schema=lambda s: False, notif_server=lambda: "gnome-shell",
+              input_idle=lambda: False)
 
 
 class ExtensionDetectTest(unittest.TestCase):

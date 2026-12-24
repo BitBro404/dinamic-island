@@ -1,0 +1,330 @@
+//! Vistas GTK del panel. Sin harness: GTK exige un único hilo, así que los casos van en secuencia.
+//! Sin sesión gráfica se omite con mensaje (nunca pasa en falso: no imprime «ok»).
+
+use gtk::prelude::*;
+use isla_dinamica::pages::data::{Battery, Drive, LiveCtx, ReminderRow, WeatherData, WifiNet};
+use isla_dinamica::pages::states::PowerAction;
+use isla_dinamica::panel::Cmd;
+use isla_dinamica::panel::ui::Panel;
+use std::cell::Cell;
+use std::rc::Rc;
+
+fn ctx() -> LiveCtx {
+    LiveCtx {
+        now: 1_700_000_000.0,
+        clock24: true,
+        battery: Battery {
+            present: true,
+            percent: 73.0,
+            charging: true,
+            limit: None,
+        },
+        ..Default::default()
+    }
+}
+
+fn navega_y_cae_en_inicio() {
+    let p = Panel::new();
+    // sin navegar, lo que se ve al abrir es Inicio (antes asomaba Wi-Fi, la primera página visible)
+    assert_eq!(p.root.visible_child_name().as_deref(), Some("home"));
+    assert!(
+        p.root.child_by_name("home").is_some(),
+        "falta la página home"
+    );
+    assert_eq!(p.go("home"), "home");
+    assert_eq!(p.go("no-existe"), "home");
+    assert_eq!(p.page(), "home");
+    isla_dinamica::ui::skins::apply(isla_dinamica::ui::skins::skin_for("D", true));
+    // ninguna página puede pedir más ancho que el panel, o lo de la derecha (interruptores) queda fuera
+    for page in p.root.children() {
+        let name = p.root.child_name(&page).unwrap_or_default();
+        let w = page.preferred_width().0;
+        assert!(w <= isla_dinamica::ui::style::W_EXP, "{name} pide {w} px de ancho");
+    }
+}
+
+fn inicio_pinta_reloj_fecha_y_bateria() {
+    let p = Panel::new();
+    p.render(&ctx());
+    let c = ctx();
+    assert_eq!(p.home.clock.text(), isla_dinamica::fmt::hm(c.now, true));
+    assert!(!p.home.date.text().is_empty(), "fecha vacía");
+    assert!(
+        p.home.battery.text().contains("73%"),
+        "batería: {}",
+        p.home.battery.text()
+    );
+    let sin = LiveCtx {
+        battery: Battery::default(),
+        ..ctx()
+    };
+    p.render(&sin);
+    assert!(p.home.battery.text().is_empty());
+}
+
+/// Todas las páginas de red y sistema se abren y se pintan, con datos y sin ellos.
+fn paginas_de_red_y_sistema() {
+    let mut c = ctx();
+    c.wifi.enabled = true;
+    c.wifi.nets = vec![WifiNet {
+        ssid: "Casa".into(),
+        signal: 80,
+        secure: true,
+        ..Default::default()
+    }];
+    c.drives = vec![Drive {
+        name: "MEMORIA".into(),
+        ..Default::default()
+    }];
+    c.sys.top = vec![("chrome".into(), 80.0, 1 << 30)];
+    let p = Panel::new();
+    for page in ["wifi", "bt", "network", "system", "usb", "power", "downloads", "more"] {
+        assert_eq!(p.go(page), page);
+        p.render(&ctx());
+        p.render(&c);
+        assert!(!p.waiting(), "{page}");
+    }
+}
+
+fn botones(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+    if let Some(b) = w.downcast_ref::<gtk::Button>() {
+        out.push(b.clone());
+    }
+    if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|x| botones(x, out));
+    }
+}
+
+fn textos(w: &gtk::Widget, out: &mut Vec<String>) {
+    if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        out.push(l.text().to_string());
+    }
+    if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|x| textos(x, out));
+    }
+}
+
+/// Apagar pide un segundo clic, y cambiar de página lo cancela.
+fn apagar_pide_confirmacion() {
+    let p = Panel::new();
+    let sent = Rc::new(Cell::new(0));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        if matches!(c, Cmd::Power(PowerAction::Poweroff)) {
+            n.set(n.get() + 1);
+        }
+    });
+    p.go("power");
+    let mut all = Vec::new();
+    botones(&p.root.child_by_name("power").unwrap(), &mut all);
+    let off = all.last().unwrap();
+    off.emit_clicked();
+    assert!(p.waiting() && sent.get() == 0);
+    p.go("home");
+    p.go("power");
+    off.emit_clicked();
+    assert_eq!(sent.get(), 0, "la confirmación no sobrevive a cambiar de página");
+    off.emit_clicked();
+    assert_eq!(sent.get(), 1);
+}
+
+fn paginas_de_herramientas() {
+    let mut c = ctx();
+    c.timer_left = Some(90.0);
+    c.clipboard = vec!["hola\nmundo".into()];
+    c.reminders = vec![ReminderRow {
+        id: "1".into(),
+        text: "llamar".into(),
+        at: c.now + 60.0,
+    }];
+    c.fx.trm = Some(4000.0);
+    c.fx.prev = Some(3990.0);
+    c.fx.history = vec![("2026-12-19".into(), 3990.0), ("2026-12-20".into(), 4000.0)];
+    c.weather.data = Some(WeatherData {
+        temp: 20.0,
+        hours: vec![Default::default(); 3],
+        days: vec![Default::default(); 2],
+        ..Default::default()
+    });
+    let p = Panel::new();
+    c.agents_running = vec!["claude"];
+    c.agents.claude = Some(Default::default());
+    c.agents.claude_limits = vec![Default::default()];
+    c.tasks = vec![Default::default()];
+    c.dev.servers = vec![isla_dinamica::dev::servers::ServerItem { port: 5173, mine: true, launch: Some(vec!["npm".into()]), ..Default::default() }];
+    c.dev.stopped = vec![(0, Default::default())];
+    c.dev.repos = vec![Default::default()];
+    c.dev.folders = vec![("~/x".into(), 1)];
+    c.dev.ignored = vec!["/x".into()];
+    c.notifs = vec![isla_dinamica::pages::data::NotifRow { app: "Outlook".into(), summary: "s".into(), body: "b".into(), ms: Some("outlook".into()), ..Default::default() }];
+    c.presence = isla_dinamica::services::presence_rt::PresenceSnap { state: "confirm", enrolled: true, thumb: Some((2, 1, vec![0; 6])), ..Default::default() };
+    c.features.push(("presence", true));
+    c.record_since = Some(0.0);
+    c.dev.gh.state = "ok";
+    c.dev.gh.updated = Some(1.0);
+    c.dev.gh.accounts = vec!["a".into(), "b".into()];
+    c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()), head: String::new() }];
+    c.dev.gh.mine = c.dev.gh.review.clone();
+    for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "ms", "presence", "notifs", "record"] {
+        assert_eq!(p.go(page), page);
+        p.render(&ctx());
+        p.render(&c);
+    }
+    // Servidores: desplegables, botones grandes, Docker y el puerto que le tocaría al detenido
+    c.dev.dockerd = Some(true);
+    c.dev.ports = vec![isla_dinamica::dev::servers::Port { port: 631, comm: Some("cupsd".into()), pid: None, public: false }];
+    c.dev.stopped = vec![(0, isla_dinamica::dev::servers::Recent { name: "web".into(), port: Some(5173), cwd: Some("/p/web".into()), argv: vec!["npm".into()], ..Default::default() })];
+    p.go("servers");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
+    for t in ["Suspender", "Iniciar", "Detener", "Reiniciar", "Olvidar"] {
+        assert!(tips.iter().any(|x| x == t), "falta el botón {t}: {tips:?}");
+    }
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.contains("le tocaría el :5174")), "{l:?}");
+    assert!(l.iter().any(|t| t.starts_with("SISTEMA · 1")), "{l:?}");
+
+    // motor de proyectos: cambios con stage, ramas, historial y PR
+    use isla_dinamica::dev::repo::{BranchRow, FileChange, LogRow, RepoDetail};
+    c.dev.detail = Some(RepoDetail {
+        path: "/p/isla".into(),
+        name: "isla".into(),
+        kind: Some("Rust".into()),
+        slug: Some("o/isla".into()),
+        branch: "rust".into(),
+        upstream: Some("origin/rust".into()),
+        ahead: 2,
+        base: "main".into(),
+        files: vec![FileChange { path: "src/a.rs".into(), x: ' ', y: 'M' }, FileChange { path: "b.rs".into(), x: 'M', y: ' ' }],
+        branches: vec![BranchRow { name: "rust".into(), current: true, ..Default::default() }, BranchRow { name: "main".into(), ..Default::default() }],
+        log: vec![LogRow { sha: "abc1234".into(), subject: "hola".into(), unpushed: true, ..Default::default() }],
+        ..Default::default()
+    });
+    assert_eq!(p.go("repo"), "repo");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
+    for t in ["Añadir al stage", "Quitar del stage", "Push", "Crear PR", "Descartar cambios (pide confirmación)"] {
+        assert!(tips.iter().any(|x| x == t), "falta {t}: {tips:?}");
+    }
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.contains("↑2 por subir")), "{l:?}");
+    assert!(l.iter().any(|t| t.starts_with("CAMBIOS · 2 · 1 en stage")), "{l:?}");
+    assert!(l.iter().any(|t| t == "PULL REQUEST · rust → main"), "{l:?}");
+    assert!(l.iter().any(|t| t.contains("Sube tus 2 commits primero")), "{l:?}");
+    // stash y ramas remotas en la misma página
+    if let Some(d) = c.dev.detail.as_mut() {
+        d.stashes = vec![("stash@{0}".into(), "WIP on rust: prueba".into())];
+        d.remote_only = vec!["origin/feat".into()];
+    }
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t == "STASH · 1") && l.iter().any(|t| t == "RAMAS · 2 · 1 remotas"), "{l:?}");
+    // detalle de una PR
+    c.dev.gh.pr = Some(isla_dinamica::dev::github::PrDetail {
+        repo: "o/isla".into(),
+        num: 7,
+        title: "Arreglo de PR".into(),
+        state: "OPEN".into(),
+        base: "main".into(),
+        head: "feat".into(),
+        url: "https://github.com/o/isla/pull/7".into(),
+        checks: vec![("build".into(), "FAILURE".into())],
+        ..Default::default()
+    });
+    assert_eq!(p.go("pr"), "pr");
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t.starts_with("feat  →  main")) && l.iter().any(|t| t == "CHECKS · 1 · 1 fallan"), "{l:?}");
+    // mientras GitHub trabaja se ve la ruedita en vez de los botones
+    c.dev.gh.busy = vec!["https://github.com/o/isla/pull/7".into()];
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|t| t == "Enviando a GitHub…"), "{l:?}");
+    c.dev.gh.busy.clear();
+
+    // GitHub vive en Proyectos
+    assert_eq!(p.go("github"), "projects");
+    // con datos, Copias tiene la fila y su botón de quitar
+    p.go("clip");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    assert!(b.iter().any(|x| x.tooltip_text().as_deref() == Some("Quitar")));
+}
+
+fn proyectos_ofrece_clonar_lo_que_no_esta_aqui() {
+    use isla_dinamica::dev::github::Remote;
+    let p = Panel::new();
+    let mut c = ctx();
+    c.features = vec![("github", true)];
+    let repo = |slug: &str| Remote { slug: slug.into(), ..Default::default() };
+    c.dev.gh.login = Some("ana".into());
+    c.dev.gh.clone_dir = "~/repos".into();
+    c.dev.gh.repos = vec![
+        ("ana".into(), vec![repo("ana/web"), repo("ana/api"), repo("org/app")]),
+        ("eva".into(), vec![repo("eva/cli"), repo("org/app")]),
+    ];
+    c.dev.gh.cloning = vec!["org/app".into()];
+    c.dev.repos = vec![isla_dinamica::dev::gitwatch::RepoStatus { slug: Some("Ana/web".into()), ..Default::default() }];
+    let pedido = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let v = pedido.clone();
+    p.on_cmd(move |cmd| v.borrow_mut().push(cmd));
+    p.go("projects");
+    p.render(&c);
+    fn plegables(w: &gtk::Widget, out: &mut Vec<(String, bool)>) {
+        if let Some(e) = w.downcast_ref::<gtk::Expander>() {
+            let title = e.label_widget().and_then(|l| l.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
+            out.push((title.unwrap_or_default(), e.is_expanded()));
+        }
+        if let Some(c) = w.downcast_ref::<gtk::Container>() {
+            c.children().iter().for_each(|x| plegables(x, out));
+        }
+    }
+    let mut f = Vec::new();
+    plegables(p.root.upcast_ref(), &mut f);
+    // escondido hasta que se pida, y dentro un desplegable por cuenta
+    for t in ["TUS REPOS EN GITHUB · 3 sin clonar", "@ana · 2 · activa", "@eva · 2"] {
+        assert!(f.contains(&(t.to_string(), false)), "falta plegado «{t}» en {f:?}");
+    }
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let b: Vec<_> = b.iter().filter(|x| x.tooltip_text().is_some_and(|t| t.starts_with("Clonar en ~/repos con @"))).collect();
+    assert_eq!(b.len(), 2, "ana/api y eva/cli: web ya está aquí y app se está clonando");
+    // en color solo lo de la cuenta activa
+    assert!(b[0].style_context().has_class("on") && !b[1].style_context().has_class("on"));
+    pedido.borrow_mut().clear();
+    b[0].clicked();
+    assert!(matches!(&pedido.borrow()[..], [Cmd::GhClone(a, s)] if a == "ana" && s == "ana/api"));
+}
+
+fn main() {
+    if gtk::init().is_err() {
+        eprintln!("panel_gtk: sin sesión gráfica, se omite");
+        return;
+    }
+    let casos: &[(&str, fn())] = &[
+        ("navega_y_cae_en_inicio", navega_y_cae_en_inicio),
+        (
+            "inicio_pinta_reloj_fecha_y_bateria",
+            inicio_pinta_reloj_fecha_y_bateria,
+        ),
+        ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
+        ("apagar_pide_confirmacion", apagar_pide_confirmacion),
+        ("paginas_de_herramientas", paginas_de_herramientas),
+        ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
+    ];
+    for (nombre, caso) in casos {
+        caso();
+        println!("test {nombre} ... ok");
+    }
+    println!("panel_gtk: {} ok", casos.len());
+}

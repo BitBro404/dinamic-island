@@ -136,17 +136,24 @@ donde puedes activar o desactivar cada función. Los cambios se guardan en
 | **Teams y correo** | Teams (app o PWA de Chrome) y Outlook web abierto en Chrome, con las notificaciones permitidas. La isla lee esas notificaciones; no usa la API de Microsoft. |
 | **Clima** | Nada. Toma la ciudad de tu zona horaria; puedes cambiarla en la página Clima. |
 | **Dólar (TRM)** | Internet. |
-| **Proyectos (git)** | Las carpetas con repos que vigila. Por defecto es `~/Documentos/WM`; se pueden añadir más desde la página Proyectos. Cada repo tiene **Desconectar** (✕) y cada carpeta **Dejar de vigilar** (−): los dos piden un segundo clic («¿Seguro?», 8 s) y no borran nada del disco. Un repo desconectado deja de vigilarse (sin git automático, alertas ni punto azul) aunque esté dentro de una carpeta vigilada; se recuerda en `config.json` (`git_ignored`) y aparece en **DESCONECTADOS** con «Volver a conectar». Quitar un proyecto de una cuenta en GitHub › Proyectos también pide confirmación. Avisa con una alerta cuando llegan commits nuevos al remoto (pull pendiente) y cuando un repo lleva 15 min con commits sin subir (push pendiente). |
+| **Proyectos (git)** | Las carpetas con repos que vigila. Por defecto es `~/Documentos/WM`; se pueden añadir más desde la página Proyectos. En la versión Rust, **TUS REPOS EN GITHUB** es un desplegable cerrado con otro por cada cuenta de `gh`: sus repos que no están en este equipo (los 100 con actividad más reciente), cada uno con un botón **Clonar**: van a la primera carpeta vigilada o a la que elijas en «Cambiar carpeta» (`clone_dir`), y nunca se pisa una carpeta que ya exista. Cada repo tiene **Desconectar** (✕) y cada carpeta **Dejar de vigilar** (−): los dos piden un segundo clic («¿Seguro?», 8 s) y no borran nada del disco. Un repo desconectado deja de vigilarse (sin git automático, alertas ni punto azul) aunque esté dentro de una carpeta vigilada; se recuerda en `config.json` (`git_ignored`) y aparece en **DESCONECTADOS** con «Volver a conectar». Quitar un proyecto de una cuenta en GitHub › Proyectos también pide confirmación. Avisa con una alerta cuando llegan commits nuevos al remoto (pull pendiente) y cuando un repo lleva 15 min con commits sin subir (push pendiente). |
 | **Presencia (cámara)** | Paquetes OpenCV, `swayidle` y `wlopm`. Viene **apagada**: actívala en Funciones o con su casilla del inicio. Más detalles abajo. |
 | **Audio en vivo / Cámara y micrófono** | PipeWire. |
 | **Red y VPN / Monitor del sistema / Descargas / Servidores locales / Recordatorios** | Nada más. |
 | **Burbuja Bluetooth** | BlueZ. Muestra junto a la píldora una burbuja redonda para el primer dispositivo conectado (por nombre), con su icono y un anillo con el porcentaje de batería; al pasar el ratón se ve `Nombre · NN%`. Si el dispositivo no reporta batería, se ve solo el nombre. Viene activada. |
-| **Burbuja de tareas** | Si hay más actividades de las que caben (2 burbujas), muestra una tercera `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
+| **Burbuja de tareas** | Si hay más actividades de las que caben (3 burbujas), muestra una cuarta `+N`; al hacer clic abre «Tareas en curso» con todo lo que está en marcha, y cada fila abre su página. Viene activada. |
+| **Apariencia** | Nada. En ⋯ → Apariencia eliges el estilo: Muesca, Cristal (por defecto), Aurora o Papel. |
+| **Consumo de agentes** | Una burbuja por agente en marcha (Claude, Codex, OpenCode, Gemini, Cursor, VS Code) con un anillo del uso de su sesión. En DEV → Agentes: tokens de hoy, 7 y 30 días, y cada límite que informe su servicio. Avisa una vez al llegar al 80 % de la sesión de Claude o Codex. La cuota necesita la sesión iniciada en la terminal (`claude` o `codex`); sin ella se ve «sin dato». VS Code, Cursor y Gemini solo se detectan. |
+| **Liberar memoria** | cgroup v2 y swap. Si la RAM pasa 15 s al 90 %, mueve a swap lo que no usan las apps en reposo (`memory.reclaim`, sin root) y avisa de lo liberado y de lo que más ocupa. Como mucho una vez cada 10 min; con la swap por encima del 80 % solo avisa. No cierra procesos ni vacía la caché de disco. Solo alcanza a las apps con cgroup propio (`app-*` en `app.slice`). Viene activada. |
+| **Agente esperando** | Sesiones de Claude Code (`~/.claude/sessions`) y de Codex (`~/.codex/sessions`), solo lectura. Burbuja y tarjeta cuando termina un turno o te pregunta algo; clic lleva a su ventana (Wayland con `wlr-foreign-toplevel`: labwc, sway, Hyprland). Codex solo avisa al terminar y no lleva a su ventana. Viene activada. |
+| **CI en vivo** | `gh`. Checks de GitHub de la rama actual de los repos vigilados (hasta 15), cada 30 s con algo en curso y si no cada 2 min. Burbuja con el progreso; al fallar, tarjeta con el check y el paso que falló. Viene activada. |
+| **Comando largo** | bash 4.4 o superior. Avisa al terminar una orden de terminal de más de 30 s, con resultado y duración; muestra programa y subcomando, no los argumentos. Al activarla añade una línea a `~/.bashrc` y al apagarla la quita. Viene **desactivada**. |
 | **Hora en formato 24 h** | Apágala para ver la hora en 12 h. |
 
 **Burbujas de actividades:** pasar el ratón por una burbuja muestra un tooltip con el nombre de la opción y lo que
 está pasando (`Pomodoro · Enfoque · 12:30`, `Música · Canción · Artista`, `Grabación · 00:12`…); en Bluetooth se ve
-el nombre del dispositivo y su batería (`BT · 80%`). La isla no se expande con el ratón encima de una burbuja:
+el nombre del dispositivo y su batería (`BT · 80%`). La de la música crece y muestra título y controles. El panel no se abre
+con el ratón encima de una burbuja:
 **haz clic** en ella para abrir su página. El clic en la píldora sigue abriendo Inicio.
 
 **Servidores locales.** La página se revisa sola cada 4 s; el ↻ de la cabecera fuerza un escaneo de puertos (y de Docker) al momento y dice cuántos encontró. En la página de servidores, cada servidor tuyo tiene ■ Detener y ↻ Reiniciar (ambos
@@ -267,6 +274,7 @@ isla_dinamica/
   ui/
     placement.py          implementación de las formas de colocar la ventana (sin elegir por escritorio)
     style.py              tamaños de la píldora y hoja CSS
+    skins.py              estilos de «Apariencia» y forma de la muesca (funciones puras)
     gtk.py                fábricas de widgets (label, icon, button…)
     pill.py               PILL_ORDER y pick_pill: qué muestra la píldora (función pura)
     pill_view.py          cómo se dibuja cada estado de la píldora
@@ -324,9 +332,9 @@ python3 tests/harness.py github ms home --setup tests/fixtures/ms_demo.py --out 
 ```
 
 El arnés detiene la isla instalada, abre las páginas pedidas, guarda un PNG por página y vuelve a arrancar
-la isla instalada. Las páginas especiales son `pill` (la píldora cerrada) y `bubble`/`bubble2`/`bubble3` (clic
-en la 1.ª/2.ª/3.ª burbuja, que abre su página; la 3.ª es `+N`). Para probar la burbuja `+N` y «Tareas en curso»:
-`python3 tests/harness.py pill bubble3 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/capturas-tareas`.
+la isla instalada. Las páginas especiales son `pill` (la píldora cerrada) y `bubble`…`bubble4` (clic
+en la 1.ª…4.ª burbuja, que abre su página; la última es `+N` si no caben). Para probar la burbuja `+N` y «Tareas en curso»:
+`python3 tests/harness.py pill bubble4 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/capturas-tareas`.
 Para probar la burbuja Bluetooth sin dispositivos reales:
 
 ```bash
