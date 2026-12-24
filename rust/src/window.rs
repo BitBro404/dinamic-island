@@ -1380,6 +1380,7 @@ impl Islands {
         let mut c = self.config.clone();
         c.servers_recent = disk.servers_recent;
         c.git_folders = disk.git_folders;
+        c.clone_dir = disk.clone_dir;
         c.git_ignored = disk.git_ignored;
         c.watch_hosts = disk.watch_hosts;
         c.presence = disk.presence;

@@ -261,6 +261,51 @@ fn paginas_de_herramientas() {
     assert!(b.iter().any(|x| x.tooltip_text().as_deref() == Some("Quitar")));
 }
 
+fn proyectos_ofrece_clonar_lo_que_no_esta_aqui() {
+    use isla_dinamica::dev::github::Remote;
+    let p = Panel::new();
+    let mut c = ctx();
+    c.features = vec![("github", true)];
+    let repo = |slug: &str| Remote { slug: slug.into(), ..Default::default() };
+    c.dev.gh.login = Some("ana".into());
+    c.dev.gh.clone_dir = "~/repos".into();
+    c.dev.gh.repos = vec![
+        ("ana".into(), vec![repo("ana/web"), repo("ana/api"), repo("org/app")]),
+        ("eva".into(), vec![repo("eva/cli"), repo("org/app")]),
+    ];
+    c.dev.gh.cloning = vec!["org/app".into()];
+    c.dev.repos = vec![isla_dinamica::dev::gitwatch::RepoStatus { slug: Some("Ana/web".into()), ..Default::default() }];
+    let pedido = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let v = pedido.clone();
+    p.on_cmd(move |cmd| v.borrow_mut().push(cmd));
+    p.go("projects");
+    p.render(&c);
+    fn plegables(w: &gtk::Widget, out: &mut Vec<(String, bool)>) {
+        if let Some(e) = w.downcast_ref::<gtk::Expander>() {
+            let title = e.label_widget().and_then(|l| l.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
+            out.push((title.unwrap_or_default(), e.is_expanded()));
+        }
+        if let Some(c) = w.downcast_ref::<gtk::Container>() {
+            c.children().iter().for_each(|x| plegables(x, out));
+        }
+    }
+    let mut f = Vec::new();
+    plegables(p.root.upcast_ref(), &mut f);
+    // escondido hasta que se pida, y dentro un desplegable por cuenta
+    for t in ["TUS REPOS EN GITHUB · 3 sin clonar", "@ana · 2 · activa", "@eva · 2"] {
+        assert!(f.contains(&(t.to_string(), false)), "falta plegado «{t}» en {f:?}");
+    }
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let b: Vec<_> = b.iter().filter(|x| x.tooltip_text().is_some_and(|t| t.starts_with("Clonar en ~/repos con @"))).collect();
+    assert_eq!(b.len(), 2, "ana/api y eva/cli: web ya está aquí y app se está clonando");
+    // en color solo lo de la cuenta activa
+    assert!(b[0].style_context().has_class("on") && !b[1].style_context().has_class("on"));
+    pedido.borrow_mut().clear();
+    b[0].clicked();
+    assert!(matches!(&pedido.borrow()[..], [Cmd::GhClone(a, s)] if a == "ana" && s == "ana/api"));
+}
+
 fn main() {
     if gtk::init().is_err() {
         eprintln!("panel_gtk: sin sesión gráfica, se omite");
@@ -275,6 +320,7 @@ fn main() {
         ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("paginas_de_herramientas", paginas_de_herramientas),
+        ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
     ];
     for (nombre, caso) in casos {
         caso();

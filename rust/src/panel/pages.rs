@@ -2800,6 +2800,19 @@ struct ProjectsView {
     open: Rc<RefCell<HashMap<String, bool>>>,
 }
 
+/// Diálogo del escritorio para elegir una carpeta.
+fn choose_folder(b: &gtk::Button, title: &str, accept: &str) -> Option<String> {
+    let win = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+    let action = gtk::FileChooserAction::SelectFolder;
+    let dlg = gtk::FileChooserNative::new(Some(title), win.as_ref(), action, Some(accept), Some("Cancelar"));
+    let got = (dlg.run() == gtk::ResponseType::Accept).then(|| dlg.filename()).flatten();
+    dlg.destroy();
+    got.map(|p| p.display().to_string())
+}
+
+/// Repos de GitHub a la vista antes de «Ver más».
+const REMOTE_TOP: usize = 10;
+
 const PJ_HINT: &str = "Puedes agregar un repo o una carpeta que contenga varios";
 
 impl ProjectsView {
@@ -2838,20 +2851,9 @@ impl ProjectsView {
         add.connect_clicked(move |_| submit(&e));
         let c = cmd.clone();
         choose.connect_clicked(move |b| {
-            let win = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
-            let dlg = gtk::FileChooserNative::new(
-                Some("Carpeta a vigilar"),
-                win.as_ref(),
-                gtk::FileChooserAction::SelectFolder,
-                Some("Vigilar"),
-                Some("Cancelar"),
-            );
-            if dlg.run() == gtk::ResponseType::Accept {
-                if let Some(p) = dlg.filename() {
-                    send(&c, Cmd::GitAddFolder(p.display().to_string()));
-                }
+            if let Some(p) = choose_folder(b, "Carpeta a vigilar", "Vigilar") {
+                send(&c, Cmd::GitAddFolder(p));
             }
-            dlg.destroy();
         });
         Self { frame, cmd: cmd.clone(), list, msg, entry, confirm: Confirm::default(), open: Rc::default() }
     }
@@ -2977,11 +2979,19 @@ impl View for ProjectsView {
                 if g.accounts.len() > 1 {
                     let line = gtk::Box::new(Orientation::Horizontal, 4);
                     for a in &g.accounts {
-                        let b = cmd_button("chip", &format!("@{a}"), &open, Cmd::GhSwitch(a.clone()));
-                        set_class(&b, "on", g.login.as_deref() == Some(a.as_str()));
+                        let active = g.login.as_deref() == Some(a.as_str());
+                        let text = if active { format!("✓ @{a}") } else { format!("@{a}") };
+                        let b = cmd_button("chip", &text, &open, Cmd::GhSwitch(a.clone()));
+                        b.set_tooltip_text(Some(if active { "Cuenta activa" } else { "Usar esta cuenta" }));
+                        set_class(&b, "on", active);
                         line.pack_start(&b, false, false, 0);
                     }
                     add(line.upcast_ref());
+                    if let Some(a) = &g.login {
+                        let l = label(&format!("Activa: @{a} · sus PR y despliegues, bajar y subir"), Some("dim small"));
+                        set_accent(&l, Some("blue"));
+                        add(l.upcast_ref());
+                    }
                 }
                 if !g.review.is_empty() {
                     add(section(format!("TE PIDEN REVISIÓN · {}", g.review.len())).upcast_ref());
@@ -3068,6 +3078,79 @@ impl View for ProjectsView {
             }
             if d.repos.is_empty() {
                 add(&empty(if d.git_updated.is_some() { "No hay repos en las carpetas vigiladas" } else { "Buscando repos…" }));
+            }
+
+            // tus repos de GitHub que aún no están en este equipo: plegado, y dentro un desplegable por cuenta
+            let is_active = |a: &str| g.login.as_deref() == Some(a);
+            let mut remote: Vec<_> = g.repos.iter().map(|(a, v)| (a, crate::dev::github::without_copy(v, &slugs))).filter(|(_, v)| !v.is_empty()).collect();
+            remote.sort_by_key(|(a, _)| !is_active(a)); // la activa, primero
+            if *gh_on && !remote.is_empty() {
+                let clone_row = |login: &str, r: &crate::dev::github::Remote| {
+                    let own = r.slug.strip_prefix(login).and_then(|s| s.strip_prefix('/'));
+                    let mut sub: Vec<String> = Vec::new();
+                    if r.private {
+                        sub.push("privado".into());
+                    }
+                    if r.archived {
+                        sub.push("archivado".into());
+                    }
+                    sub.push(crate::dev::fmt::ago_long(r.pushed, now_i));
+                    if !r.desc.is_empty() {
+                        sub.push(r.desc.clone());
+                    }
+                    let extra: Widget = if g.cloning.contains(&r.slug) {
+                        working("Clonando…").upcast()
+                    } else {
+                        let b = cmd_button("chip", "Clonar", &open, Cmd::GhClone(login.into(), r.slug.clone()));
+                        b.set_tooltip_text(Some(&format!("Clonar en {} con @{login}", g.clone_dir)));
+                        set_class(&b, "on", is_active(login));
+                        b.upcast()
+                    };
+                    let (c2, url) = (open.clone(), format!("https://github.com/{}", r.slug));
+                    let click = Box::new(move || send(&c2, Cmd::OpenWeb(url.clone()))) as Box<dyn Fn()>;
+                    let w = row("folder-remote-symbolic", own.unwrap_or(&r.slug), &sub.join(" · "), None, Some(click), Some(&extra));
+                    w.set_tooltip_text(Some(&format!("{}\nPulsa para verlo en GitHub", r.slug)));
+                    w
+                };
+                let body = vbox(4);
+                let line = gtk::Box::new(Orientation::Horizontal, 6);
+                line.pack_start(&label(&format!("Se clonan en {}", g.clone_dir), Some("dim small")), true, true, 0);
+                let pick = button("chip", Some("Cambiar carpeta"), None);
+                let c2 = open.clone();
+                pick.connect_clicked(move |b| {
+                    if let Some(p) = choose_folder(b, "Carpeta donde clonar", "Elegir") {
+                        send(&c2, Cmd::GhCloneDir(p));
+                    }
+                });
+                line.pack_start(&pick, false, false, 0);
+                body.pack_start(&line, false, false, 0);
+                for (login, repos) in &remote {
+                    let mine = vbox(4);
+                    for r in repos.iter().take(REMOTE_TOP) {
+                        mine.pack_start(&clone_row(login, r), false, false, 0);
+                    }
+                    if repos.len() > REMOTE_TOP {
+                        let more = vbox(4);
+                        for r in &repos[REMOTE_TOP..] {
+                            more.pack_start(&clone_row(login, r), false, false, 0);
+                        }
+                        let title = label(&format!("Ver {} más", repos.len() - REMOTE_TOP), Some("dim small"));
+                        let key = format!("remote-more:{login}");
+                        mine.pack_start(&fold(title.upcast_ref(), more.upcast_ref(), &key, false, folds), false, false, 0);
+                    }
+                    let tag = if is_active(login) { " · activa" } else { "" };
+                    let title = label(&format!("@{login} · {}{tag}", repos.len()), Some("subtitle"));
+                    set_accent(&title, is_active(login).then_some("blue"));
+                    let key = format!("remote:{login}");
+                    // con una sola cuenta basta el primer clic
+                    let f = fold(title.upcast_ref(), mine.upcast_ref(), &key, remote.len() == 1, folds);
+                    f.set_margin_start(8);
+                    body.pack_start(&f, false, false, 0);
+                }
+                // un repo compartido por dos cuentas sale en las dos, pero cuenta una vez
+                let all: std::collections::HashSet<&str> = remote.iter().flat_map(|(_, v)| v.iter().map(|r| r.slug.as_str())).collect();
+                let title = label(&format!("TUS REPOS EN GITHUB · {} sin clonar", all.len()), Some("section"));
+                add(fold(title.upcast_ref(), body.upcast_ref(), "remote", false, folds).upcast_ref());
             }
 
             // GitHub sin copia local

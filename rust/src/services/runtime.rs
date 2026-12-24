@@ -411,6 +411,7 @@ impl Runtime {
             },
             git: Git {
                 folders: config.git_folders.clone(),
+                clone_dir: config.clone_dir.clone(),
                 ignored: config.git_ignored.clone(),
                 last_fetch: epoch() - 270.0, // el primer fetch, lento, va a la red 30 s después
                 ..Default::default()
@@ -1564,6 +1565,12 @@ impl Runtime {
                 self.refresh_deploys(true);
             }
             Cmd::GhSwitch(login) => self.gh_switch(login),
+            Cmd::GhClone(login, slug) => self.gh_clone(login, slug),
+            Cmd::GhCloneDir(dir) => {
+                let dir = gw::short(&dir);
+                self.git.clone_dir = Some(dir.clone());
+                self.git_msg(&format!("Los repos se clonarán en {dir}"), "green");
+            }
             Cmd::PresencePause(secs) => {
                 self.presence_conf.paused_until = match secs {
                     0 => 0.0,
@@ -2135,6 +2142,7 @@ struct Ops {
 #[derive(Default)]
 struct Git {
     folders: Vec<String>,
+    clone_dir: Option<String>,
     ignored: Vec<String>,
     repos: Vec<gw::RepoStatus>,
     busy: bool,
@@ -2883,6 +2891,7 @@ impl Runtime {
         let mut c = Config::load(&file);
         c.servers_recent = self.sv.recent.iter().map(srv::recent_json).collect();
         c.git_folders = self.git.folders.clone();
+        c.clone_dir = self.git.clone_dir.clone();
         c.git_ignored = self.git.ignored.clone();
         c.watch_hosts = self.ops.hosts.iter().map(|(n, _)| n.clone()).collect();
         c.presence = self.presence_conf.clone();
@@ -2977,6 +2986,8 @@ struct Gh {
     /// PR abierta en su página y su detalle.
     pr_open: Option<(String, u64)>,
     pr_detail: Option<gh::PrDetail>,
+    repos: Vec<(String, Vec<gh::Remote>)>,
+    cloning: std::collections::BTreeSet<String>,
 }
 
 /// CI en vivo de la rama actual de cada repo (dev/ci.rs).
@@ -2995,7 +3006,22 @@ const DEPLOY_FIELDS: &str = "nameWithOwner deployments(last: 4, orderBy: {field:
 
 /// `gh` con su sesión del llavero; Err con la última línea de error.
 fn gh_run(args: &[&str]) -> Result<String, String> {
-    let o = exec::output("gh", args, &[("GH_PROMPT_DISABLED", "1"), ("NO_COLOR", "1")]).map_err(|e| e.to_string())?;
+    gh_run_env(args, &[])
+}
+
+/// Entorno para usar `gh` con esa cuenta sin cambiar la activa; el token solo va al proceso hijo.
+fn account_env(login: &str) -> Result<Vec<(String, String)>, String> {
+    if !gh::valid_login(login) {
+        return Err("La cuenta de gh tiene un nombre no válido".into());
+    }
+    let token = gh_run(&["auth", "token", "--hostname", "github.com", "--user", login])?;
+    Ok(gh::gh_env(Some(token.trim())))
+}
+
+fn gh_run_env(args: &[&str], extra: &[(String, String)]) -> Result<String, String> {
+    let mut env = vec![("GH_PROMPT_DISABLED", "1"), ("NO_COLOR", "1")];
+    env.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let o = exec::output("gh", args, &env).map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -3041,6 +3067,8 @@ struct GhFetch {
     access: HashMap<String, Option<Value>>,
     prs: Option<Value>,
     inbox: Option<Vec<gh::InboxItem>>,
+    /// Por cuenta; None = no se pudo consultar.
+    repos: Vec<(String, Option<Vec<gh::Remote>>)>,
 }
 
 impl Runtime {
@@ -3077,6 +3105,20 @@ impl Runtime {
                     Some(l) => l,
                     None => gh_run(&["api", "user", "--jq", ".login"])?.trim().to_string(),
                 };
+                // en paralelo: con varias cuentas y la red lenta no debe retrasar las PR
+                let repos: Vec<_> = accounts
+                    .iter()
+                    .map(|a| {
+                        let login = a.clone();
+                        let job = std::thread::spawn(move || {
+                            let env = account_env(&login).ok()?;
+                            let out = gh_run_env(&["api", gh::REPOS_API], &env).ok()?;
+                            let v = serde_json::from_str::<Value>(&out).ok()?;
+                            v.is_array().then(|| gh::parse_repos(&v, epoch() as i64))
+                        });
+                        (a.clone(), job)
+                    })
+                    .collect();
                 let mut access = known;
                 let todo: Vec<String> = slugs.iter().filter(|s| !access.contains_key(*s)).cloned().collect();
                 if let Some(q) = gh::access_query(&todo).filter(|_| !todo.is_empty()) {
@@ -3108,7 +3150,8 @@ impl Runtime {
                             .map(|r| gh::inbox_item(r, now))
                             .collect()
                     });
-                Ok(GhFetch { login, accounts, access, prs: Some(prs), inbox })
+                let repos = repos.into_iter().map(|(a, h)| (a, h.join().ok().flatten())).collect();
+                Ok(GhFetch { login, accounts, access, prs: Some(prs), inbox, repos })
             })
             .await
             .unwrap_or_else(|_| Err("falló".into()));
@@ -3157,6 +3200,9 @@ impl Runtime {
         self.gh.login = Some(f.login);
         self.gh.accounts = f.accounts;
         self.gh.access = f.access;
+        // si una cuenta falla se conserva lo que ya se sabía de ella
+        let mut old: HashMap<String, Vec<gh::Remote>> = std::mem::take(&mut self.gh.repos).into_iter().collect();
+        self.gh.repos = f.repos.into_iter().filter_map(|(a, r)| r.or_else(|| old.remove(&a)).map(|r| (a, r))).collect();
         self.gh.state = "ok";
         self.gh.updated = Some(epoch());
         let mut events: Vec<(&'static str, crate::events::GithubEvent)> = Vec::new();
@@ -3244,6 +3290,9 @@ impl Runtime {
             updated: self.gh.updated,
             msg: self.gh.msg.clone(),
             busy: self.gh.busy.iter().cloned().collect(),
+            repos: self.gh.repos.clone(),
+            cloning: self.gh.cloning.iter().cloned().collect(),
+            clone_dir: self.clone_dir(),
             pr: self.gh.pr_detail.clone().filter(|d| self.gh.pr_open.as_ref() == Some(&(d.repo.clone(), d.num))),
         }
     }
@@ -3294,6 +3343,73 @@ impl Runtime {
                     rt.refresh_deploys(true);
                 }
                 Err(e) => rt.gh_msg(e, "red"),
+            }
+        });
+    }
+
+    /// Carpeta donde se clona: la elegida o la primera vigilada que no sea ella misma un repo.
+    fn clone_dir(&self) -> String {
+        self.git
+            .clone_dir
+            .clone()
+            .or_else(|| self.git.folders.iter().find(|f| !gw::expand(f).join(".git").exists()).cloned())
+            .unwrap_or_else(|| "~/Proyectos".into())
+    }
+
+    /// Clona un repo de la lista con las credenciales de esa cuenta y lo deja vigilado. Nunca pisa una carpeta.
+    fn gh_clone(&mut self, login: String, slug: String) {
+        let listed = self.gh.repos.iter().any(|(a, v)| *a == login && v.iter().any(|r| r.slug == slug));
+        if !gh::valid_slug(&slug) || !listed {
+            return;
+        }
+        let dir = self.clone_dir();
+        let root = gw::expand(&dir);
+        let dest = root.join(slug.rsplit('/').next().unwrap_or(&slug));
+        let shown = gw::short(&dest.display().to_string());
+        if dest.exists() {
+            return self.git_msg(&format!("Ya existe {shown}: no se ha tocado"), "orange");
+        }
+        if !self.gh.cloning.insert(slug.clone()) {
+            return;
+        }
+        self.publish_dev();
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let (s, d) = (slug.clone(), dest.display().to_string());
+            let r = gio::spawn_blocking(move || -> Result<(), String> {
+                std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+                let account = account_env(&login)?;
+                let mut env = vec![
+                    ("GH_PROMPT_DISABLED", "1"),
+                    ("NO_COLOR", "1"),
+                    ("GIT_TERMINAL_PROMPT", "0"),
+                    ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=8"),
+                ];
+                env.extend(account.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+                let o = exec::output("gh", &["repo", "clone", &s, &d, "--", "--quiet"], &env).map_err(|e| e.to_string())?;
+                if o.status.success() {
+                    return Ok(());
+                }
+                // la última línea de gh es solo el código de salida: interesa el motivo que da git
+                let err = String::from_utf8_lossy(&o.stderr);
+                let line = err.lines().find(|l| l.starts_with("fatal:") || l.starts_with("ERROR:")).or_else(|| err.trim().lines().last());
+                Err(line.unwrap_or("falló").to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("falló".into()));
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            rt.gh.cloning.remove(&slug);
+            match r {
+                Ok(()) => {
+                    // que aparezca en la lista aunque la carpeta no estuviera vigilada
+                    let watched = rt.git.folders.iter().any(|f| dest.starts_with(gw::expand(f)));
+                    if !watched {
+                        rt.git.folders.push(dir);
+                    }
+                    rt.git_msg(&format!("Clonado en {shown}"), "green");
+                }
+                Err(e) => rt.git_msg(&format!("No se pudo clonar {slug}: {e}"), "red"),
             }
         });
     }
