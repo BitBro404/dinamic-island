@@ -3248,6 +3248,8 @@ impl View for PresenceView {
                 .into();
             } else if let Some(e) = &p.error {
                 sub = e.clone();
+            } else if p.state == pr::STATE_OFF_HOURS {
+                sub = format!("Ahora no vigila: solo de {} a {}, los días marcados abajo", conf.start, conf.end);
             } else if p.state == pr::STATE_PAUSED && conf.paused_until > now {
                 sub = format!("Hasta las {}", hm(conf.paused_until, true));
             }
@@ -3332,7 +3334,7 @@ impl View for PresenceView {
             }
             let line = gtk::Box::new(Orientation::Horizontal, 4);
             if p.enrolling {
-                line.pack_start(&label("Mirando…", Some("dim small")), false, false, 0);
+                line.pack_start(&label(p.result.as_deref().unwrap_or("Mirando…"), Some("dim small")), false, false, 0);
             } else {
                 let t = if p.enrolled { "Añadir muestra" } else { "Registrar mi rostro" };
                 line.pack_start(&cmd_button("chip", t, &cmd, Cmd::PresenceEnroll), false, false, 0);
@@ -3353,7 +3355,7 @@ impl View for PresenceView {
                 }
             }
             add(line.upcast_ref());
-            if let Some(r) = &p.result {
+            if let Some(r) = p.result.as_ref().filter(|_| !p.enrolling) {
                 add(label(r, Some("dim small")).upcast_ref());
             }
             add(label("El reconocimiento corre en un proceso aparte; la foto nunca se guarda.", Some("dim small")).upcast_ref());

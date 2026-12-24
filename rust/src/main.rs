@@ -71,6 +71,17 @@ fn install_cli(args: &[String], desktop: &Desktop) -> bool {
         print!("{}", autostart_entry(&installed_binary().to_string_lossy()));
         return true;
     }
+    // al desinstalar en Windows: quita la línea de «Comando largo» del perfil de PowerShell
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--limpiar") {
+        use isla_dinamica::services::longcmd;
+        for profile in longcmd::shell_files(false) {
+            if let Err(e) = longcmd::install(false, &profile, &longcmd::hook_path()) {
+                eprintln!("{}: {e}", profile.display());
+            }
+        }
+        return true;
+    }
     if args.iter().any(|a| a == "--hint") {
         if let Some(hint) = compositor_hint(&desktop.family) {
             println!("{hint}");

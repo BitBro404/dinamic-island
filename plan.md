@@ -1,6 +1,6 @@
 # Plan: isla en Rust para Windows
 
-Estado: **APROBADO; F0 a F4 hechas** (2026-12-23). Siguiente: F5. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
+Estado: **APROBADO; F0 a F5.1 hechas** (2026-12-23). Falta F5.2 en Linux. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
 Sustituye al port de Python, guardado sin publicar en la rama local `windows-python`.
 
 ## Objetivo
@@ -77,8 +77,9 @@ Que `rust/` compile y funcione en Windows 11 x64 con el mismo código que en Lin
 - [x] F4.2 Presencia con `camera_worker.py`.
 
 ### F5 · Entrega
-- [ ] F5.1 `.exe` con las DLL de GTK, inicio con la sesión y desinstalación.
-- [ ] F5.2 `make check` y `make check-x11` en Linux, y guía de Windows.
+- [x] F5.1 `.exe` con las DLL de GTK, inicio con la sesión y desinstalación.
+- [x] F5.2a Guía de Windows: `docs/WINDOWS.md`.
+- [ ] F5.2b `make check` y `make check-x11` en Linux. Este equipo no tiene Linux ni WSL.
 
 ## Criterios de aceptación de F1
 - `cargo test` termina sin fallos en Windows y clippy no señala nada en las líneas nuevas.
@@ -164,11 +165,23 @@ Ninguna bloquea F0 ni F1.
   Windows con sustitutos: fallan las mismas 4 pruebas que antes del cambio (permisos y NumPy), y pasa la nueva.
 - Comprobado de verdad: dos avisos propios, leídos en 1 s, una vez cada uno.
 - Comprobado con OpenCV simulado: sin cámara avisa y no bloquea; con cámara te ve.
-- **Sin probar:** cámara, OpenCV y rostro reales (el equipo no muestra cámara), el bloqueo por ausencia, Teams y Outlook, y
+- Con cámara y OpenCV reales: el usuario registró su rostro y el proceso de la cámara lo reconoce (2026-12-23).
+- **Sin probar:** el bloqueo por ausencia, Teams y Outlook, y
   abrir una app al pulsar su aviso.
 - Límites: un aviso del navegador abre el navegador, no el mensaje. Windows no da la urgencia ni la imagen del aviso: se
   usa el logotipo de la app. OpenCV puede fallar si la ruta del usuario tiene tildes o eñes.
 - Reposo: 1,65 % de un núcleo, media de cuatro copias de 40 s sin sonido (objetivo: menos de 1 %, no cumplido).
 
+## Resultados de F5 (2026-12-23)
+- `rust/tools/windows/empaquetar.ps1` genera `isla-dinamica-windows.zip` (23 MB, 65 MB instalada): el programa, las DLL de
+  GTK que usa, iconos, licencias y el proceso de la cámara. No usa herramientas nuevas.
+- `Instalar.cmd` instala para el usuario, sin administrador: menú Inicio, inicio con la sesión y entrada en Aplicaciones.
+- Al desinstalar, el programa se llama con `--limpiar`, que quita la línea de «Comando largo» de PowerShell.
+- Comprobado: arranca sin GTK en el `PATH` y sin cargar nada de fuera del paquete; pinta los iconos; instalar, actualizar y
+  desinstalar conservando ajustes. No toca una carpeta con archivos ajenos.
+- Pruebas en Windows: 284 pasan, 0 fallan. Linux: tipos y clippy, sin ejecutar.
+- **Sin probar:** otro equipo, el arranque al iniciar sesión, desinstalar desde Configuración y borrar también los datos.
+- El programa no está firmado: Windows puede avisar al abrirlo si se descarga de Internet.
+
 ## Siguiente paso
-F5. Commit y push solo cuando el usuario lo pida.
+F5.2b en Linux, antes de unir la rama a `rust`. Push solo cuando el usuario lo pida.
