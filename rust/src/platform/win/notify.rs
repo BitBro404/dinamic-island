@@ -32,6 +32,12 @@ pub fn denied() -> bool {
     DENIED.load(Ordering::Relaxed)
 }
 
+/// ¿Está puesto «No molestar»? Windows deja leerlo, no cambiarlo.
+pub fn do_not_disturb() -> Option<bool> {
+    let mode = ToastNotificationManager::GetDefault().and_then(|m| m.NotificationMode()).ok()?;
+    Some(mode != ToastNotificationMode::Unrestricted)
+}
+
 /// Llama a `sink`, desde otro hilo, con cada aviso que llegue a partir de ahora.
 pub fn listen(sink: impl Fn(Toast) + Send + 'static) {
     std::thread::spawn(move || {
@@ -99,13 +105,12 @@ fn read(n: &UserNotification, logos: &mut HashMap<String, Option<String>>) -> Re
         let stream = info.DisplayInfo().ok()?.GetLogo(Size { Width: 48.0, Height: 48.0 }).ok()?.OpenReadAsync().ok()?;
         save_logo(&id, &media::bytes(&stream).ok()?)
     });
-    let mode = ToastNotificationManager::GetDefault().and_then(|m| m.NotificationMode());
     Ok(Toast {
         app: info.DisplayInfo()?.DisplayName()?.to_string_lossy(),
         title,
         body: texts.join("\n"),
         logo: logo.clone(),
-        quiet: mode.is_ok_and(|m| m != ToastNotificationMode::Unrestricted),
+        quiet: do_not_disturb() == Some(true),
         id,
     })
 }

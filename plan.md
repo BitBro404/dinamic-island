@@ -1,6 +1,6 @@
 # Plan: isla en Rust para Windows
 
-Estado: **APROBADO; F0 a F5.1 hechas** (2026-12-23). Falta F5.2 en Linux. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
+Estado: **APROBADO; F0 a F6 hechas** (2026-12-23). Falta F5.2b en Linux. Rama `Windows`, creada desde `origin/rust` (`7c21079`).
 Sustituye al port de Python, guardado sin publicar en la rama local `windows-python`.
 
 ## Objetivo
@@ -80,6 +80,28 @@ Que `rust/` compile y funcione en Windows 11 x64 con el mismo código que en Lin
 - [x] F5.1 `.exe` con las DLL de GTK, inicio con la sesión y desinstalación.
 - [x] F5.2a Guía de Windows: `docs/WINDOWS.md`.
 - [ ] F5.2b `make check` y `make check-x11` en Linux. Este equipo no tiene Linux ni WSL.
+
+### F6 · Funciones que faltan en Windows (aprobada el 2026-12-23)
+Sin crates nuevos. Solo se activan dos partes más de `windows` 0.101: `Win32_System_Services` y `Win32_System_Performance`.
+- [x] F6.0 Probar git (ramas, stash, merge, fetch, pull, push) en repos temporales y GitHub solo en lectura. Arreglar lo que falle.
+- [x] F6.1 Temperatura en Sistema, con el contador «Thermal Zone» de Windows. Aquí responde (55 °C) sin administrador. Es la
+  zona que publica el fabricante, no siempre el procesador; si no hay, sigue «Sin sensor».
+- [x] F6.2 «Servicios caídos» (`units`): servicios automáticos parados con código de error. Se descartan los que nunca
+  arrancaron y los que se inician por evento; `MapsBroker` (código 50) sirve de caso de prueba. Solo avisa.
+- [x] F6.3 Casillas rápidas. Avión: apaga Wi-Fi y Bluetooth y recuerda cuáles estaban encendidos. Ahorro: modo de energía
+  «Mejor eficiencia», con una función de Windows sin documentar. No molestar y Luz nocturna: abren su página de Configuración.
+- [x] F6.4 «Liberar memoria» (`mem_relief`): con la RAM al 90 % durante 15 s, `EmptyWorkingSet` en tus apps en reposo, con los
+  mismos límites que en Linux. No cierra nada. Coste: esas apps tardan algo más al volver a ellas.
+- [x] F6.5 Discos USB que Windows trata como fijos: se reconocen por el tipo de bus.
+- [x] F6.6 Tokens de OpenCode con `winsqlite3.dll`, que ya trae Windows. OpenCode no está instalado aquí: solo se probaría
+  con una base creada para la prueba.
+- [x] F6.7 Bajar el reposo de 1,65 % a menos de 1 % de un núcleo, criterio de F1 aún sin cumplir. Primero medir por hilo.
+
+Fuera: «Cuidar batería» (depende de cada fabricante) y cambiar No molestar o Luz nocturna desde la isla. Windows no da API,
+y escribir a mano sus datos del registro puede estropear esos ajustes.
+
+Aceptación: cada regla con su prueba, `cargo test` sin fallos, clippy limpio en lo nuevo, tipos de Linux correctos, nada
+cambia en Linux y `UNPORTED` queda vacío. Las pruebas no apagan radios, no cambian la energía y no tocan apps del usuario.
 
 ## Criterios de aceptación de F1
 - `cargo test` termina sin fallos en Windows y clippy no señala nada en las líneas nuevas.
@@ -182,6 +204,23 @@ Ninguna bloquea F0 ni F1.
 - Pruebas en Windows: 284 pasan, 0 fallan. Linux: tipos y clippy, sin ejecutar.
 - **Sin probar:** otro equipo, el arranque al iniciar sesión, desinstalar desde Configuración y borrar también los datos.
 - El programa no está firmado: Windows puede avisar al abrirlo si se descarga de Internet.
+
+## Resultados de F6 (2026-12-23)
+- **Git:** una prueba nueva (`git_de_punta_a_punta`) hace commit, push, pull, fetch, ramas, stash, merge y conflicto contra un
+  remoto local. No hubo que arreglar nada.
+- **GitHub, solo lectura:** cuentas, PR y bandeja leídas con `gh`. Despliegues y CI responden, pero esos repos no tienen
+  ninguno que enseñar. **Sin probar:** aprobar, comentar, fusionar, cambiar de cuenta y push a GitHub.
+- **Temperatura:** 58 °C leídos sin administrador.
+- **Servicios caídos:** `system::failed_services`. En este equipo sale «Administrador de mapas descargados» (código 50).
+- **Casillas:** Avión y Ahorro nuevas; No molestar enseña su estado real. Esa y Luz nocturna abren Configuración.
+  **Sin probar:** pulsar Avión y Ahorro, porque las pruebas no cambian el equipo.
+- **Liberar memoria:** probado con un proceso propio. **Sin probar:** el caso real, con la RAM al 90 %.
+- **Discos USB fijos:** probado con uno real. Expulsar abre «Quitar hardware de forma segura» de Windows, sin probar.
+- **OpenCode:** probado con una base creada para la prueba.
+- **Reposo: 0,86 % de un núcleo** (antes 1,65 %; objetivo < 1 %) y 107 MB, con todo activo menos presencia y comando largo.
+  Los procesos se leen con una sola llamada, se guardan los objetos de sonido y los datos de CPU y red ya no repintan la isla
+  con el panel cerrado. Esto último (`changed_in_panel`) es código común: también cambia en Linux.
+- `UNPORTED` quedó vacío en Windows.
 
 ## Siguiente paso
 F5.2b en Linux, antes de unir la rama a `rust`. Push solo cuando el usuario lo pida.

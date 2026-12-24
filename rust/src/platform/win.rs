@@ -2,7 +2,7 @@
 
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr, CString};
 use windows::core::{w, Error, Result, RuntimeType, HSTRING};
 use windows::Win32::Foundation::E_ABORT;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
@@ -17,6 +17,7 @@ pub mod audio;
 pub mod devices;
 pub mod events;
 pub mod media;
+pub mod memory;
 pub mod notify;
 pub mod process;
 pub mod screen;
@@ -43,6 +44,18 @@ extern "system" {
 #[link(name = "icu")]
 extern "C" {
     fn ucal_getDefaultTimeZone(result: *mut u16, capacity: i32, status: *mut i32) -> i32;
+}
+
+// SQLite que trae Windows
+#[link(name = "winsqlite3")]
+extern "system" {
+    fn sqlite3_open_v2(file: *const c_char, db: *mut *mut c_void, flags: i32, vfs: *const c_char) -> i32;
+    fn sqlite3_busy_timeout(db: *mut c_void, ms: i32) -> i32;
+    fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: i32, stmt: *mut *mut c_void, tail: *mut *const c_char) -> i32;
+    fn sqlite3_step(stmt: *mut c_void) -> i32;
+    fn sqlite3_column_text(stmt: *mut c_void, col: i32) -> *const c_char;
+    fn sqlite3_finalize(stmt: *mut c_void) -> i32;
+    fn sqlite3_close(db: *mut c_void) -> i32;
 }
 
 #[link(name = "gdk-3")]
@@ -110,6 +123,27 @@ pub fn wait<T: RuntimeType + 'static>(op: &windows::Foundation::IAsyncOperation<
     op.join()
 }
 
+/// Texto de la primera columna de la primera fila. Abre la base solo para leer.
+pub fn sqlite_text(file: &std::path::Path, sql: &str) -> Option<String> {
+    const READ_ONLY: i32 = 1;
+    const ROW: i32 = 100;
+    let (file, sql) = (CString::new(file.to_str()?).ok()?, CString::new(sql).ok()?);
+    let (mut db, mut stmt) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let mut out = None;
+    unsafe {
+        if sqlite3_open_v2(file.as_ptr(), &mut db, READ_ONLY, std::ptr::null()) == 0 {
+            sqlite3_busy_timeout(db, 1000);
+            if sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) == 0 && sqlite3_step(stmt) == ROW {
+                let text = sqlite3_column_text(stmt, 0);
+                out = (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned());
+            }
+            sqlite3_finalize(stmt);
+        }
+        sqlite3_close(db); // también si no se pudo abrir
+    }
+    out
+}
+
 /// Abre un archivo, una dirección o una página de Configuración con su programa.
 pub fn open(target: &str) -> bool {
     open_with(target, "")
@@ -162,6 +196,7 @@ pub fn settings_uri(panel: &str) -> &'static str {
         "power" => "ms-settings:powersleep",
         "display" => "ms-settings:display",
         "notifications" => "ms-settings:notifications",
+        "night" => "ms-settings:nightlight",
         _ => "ms-settings:",
     }
 }

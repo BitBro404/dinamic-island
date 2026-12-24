@@ -219,3 +219,93 @@ fn inactividad_del_sistema() {
     // como mucho, el tiempo que lleva encendido el equipo
     assert!(win::idle_ms() <= u64::from(unsafe { windows::Win32::System::SystemInformation::GetTickCount() }));
 }
+
+#[test]
+fn temperatura() {
+    assert_eq!(system::celsius(3282).map(f64::round), Some(55.0));
+    assert_eq!((system::celsius(0), system::celsius(2732), system::celsius(9999)), (None, None, None));
+    println!("temperatura: {:?}", system::temperature());
+}
+
+#[test]
+fn servicios_caidos() {
+    assert!(system::service_failed(true, false, 50));
+    assert!(!system::service_failed(true, false, 0)); // se paró bien
+    assert!(!system::service_failed(true, false, 1077)); // nunca arrancó
+    assert!(!system::service_failed(true, true, 50)); // se inicia por evento
+    assert!(!system::service_failed(false, false, 50)); // manual
+    let list = system::failed_services().expect("lista de servicios");
+    assert!(list.iter().all(|f| !f.unit.is_empty() && !f.desc.is_empty()));
+    println!("servicios: {list:?}");
+}
+
+#[test]
+fn modo_avion_recuerda_lo_encendido() {
+    const WIFI: i32 = 1;
+    const BT: i32 = 3;
+    assert!(devices::airplane(&[(WIFI, true), (BT, false)], &[]).is_empty());
+    assert_eq!(devices::airplane(&[(WIFI, false), (BT, false)], &[WIFI]), [WIFI]);
+    assert_eq!(devices::airplane(&[(WIFI, false), (BT, false)], &[]), [WIFI, BT]); // no se sabe: todo
+}
+
+#[test]
+fn memoria_que_se_puede_liberar() {
+    use isla_dinamica::platform::win::memory;
+    use isla_dinamica::services::memrelief;
+    let m = memrelief::meminfo().expect("memoria");
+    assert!(m.avail < m.total && m.swap_free <= m.swap_total);
+    // ping vive en la carpeta de Windows: no cuenta como app tuya; una copia fuera de ella, sí
+    let exe = std::env::temp_dir().join(format!("isla-memoria-{}.exe", std::process::id()));
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
+    let start = |p: &std::path::Path| std::process::Command::new(p).args(["-t", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let (mut own, mut system) = (start(&exe), start(r"C:\Windows\System32\PING.EXE".as_ref()));
+    let name = exe.file_stem().unwrap().to_str().unwrap().to_string();
+    assert!(until(|| memrelief::apps().get(&name).is_some_and(|a| a.0 > 0)));
+    let apps = memrelief::apps();
+    assert!(!apps.contains_key("PING") && !apps.contains_key("explorer") && !apps.keys().any(|k| k.starts_with("windows-")));
+    let ram = |pid: u32| sysmon::sample(None).unwrap().procs[&pid].2;
+    let before = ram(own.id());
+    memory::trim(&name);
+    assert!(ram(own.id()) < before);
+    assert!(own.try_wait().unwrap().is_none()); // sigue en marcha
+    for p in [&mut own, &mut system] {
+        p.kill().unwrap();
+        p.wait().unwrap();
+    }
+    std::fs::remove_file(&exe).ok();
+    assert_eq!(memrelief::biggest(3).len(), 3);
+}
+
+#[test]
+fn unidades_y_modo_de_energia() {
+    let drives = system::drives();
+    println!("unidades: {:?}", drives.iter().map(|d| &d.name).collect::<Vec<_>>());
+    assert!(drives.iter().all(|d| !d.id.starts_with("C:")));
+    let q = devices::quick();
+    println!("avión {:?}, energía {:?}", q.airplane, q.profile);
+    assert!(q.profile.is_none_or(|p| ["power-saver", "balanced"].contains(&p.as_str())));
+}
+
+#[test]
+fn tokens_de_opencode() {
+    let home = std::env::temp_dir().join(format!("isla-opencode-ñ-{}", std::process::id()));
+    let dir = home.join(".local/share/opencode");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = 1_766_500_000.0;
+    assert!(agents::opencode_today(&home, now).is_none()); // sin base no hay dato
+    let db = dir.join("opencode.db");
+    let python = std::path::Path::new(&std::env::var("USERPROFILE").unwrap()).join(r".isla-dinamica\python\Scripts\python.exe");
+    if !python.is_file() {
+        return println!("sin Python: no se puede crear la base de prueba");
+    }
+    let code = r#"import sqlite3, sys, json
+db = sqlite3.connect(sys.argv[1]); t = int(float(sys.argv[2]) * 1000)
+db.execute("CREATE TABLE session_message (type TEXT, time_created INTEGER, data TEXT)")
+row = lambda i, at: ("assistant", at, json.dumps({"tokens": {"input": i, "output": 20, "reasoning": 5, "cache": {"read": 3, "write": 2}}, "cost": 0.5, "model": {"id": "modelo-ñ"}}))
+db.executemany("INSERT INTO session_message VALUES (?,?,?)", [row(100, t), row(7, t - 40 * 86400000), ("user", t, "{}")]); db.commit()"#;
+    let made = std::process::Command::new(python).args(["-I", "-c", code]).arg(&db).arg(now.to_string()).status().unwrap();
+    assert!(made.success());
+    let u = agents::opencode_today(&home, now).expect("lectura");
+    assert_eq!((u.month, u.week), (130, 130)); // ni el de hace 40 días ni el del usuario
+    std::fs::remove_dir_all(&home).ok();
+}

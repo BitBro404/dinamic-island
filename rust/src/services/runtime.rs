@@ -862,7 +862,7 @@ impl Runtime {
             net.iface = iface;
             net.ip.clear();
         }
-        core.changed("net");
+        core.changed_in_panel("net");
         drop(core);
         if moved {
             self.refresh_status();
@@ -908,7 +908,7 @@ impl Runtime {
         if net.iface == iface {
             net.ip = ip; // si la interfaz cambió mientras tanto, esta IP ya no es la suya
         }
-        core.changed("net");
+        core.changed_in_panel("net");
     }
 
     /// CPU, memoria, temperatura y procesos. Lee cientos de archivos: en un hilo.
@@ -950,7 +950,7 @@ impl Runtime {
         for (kind, name, value) in alerts {
             EventRouter::new(&mut *core).sysmon(kind, &name, value);
         }
-        core.changed("sys");
+        core.changed_in_panel("sys");
     }
 
     fn sample_privacy(&mut self) {
@@ -1064,10 +1064,14 @@ impl Runtime {
         let name = self.core.borrow().services.drives.iter().find(|d| d.id == id).map(|d| d.name.clone());
         let (Some(name), id, weak) = (name, id.to_string(), self.weak()) else { return };
         glib::MainContext::default().spawn_local(async move {
-            let ok = gio::spawn_blocking(move || crate::platform::win::system::eject(&id)).await;
+            use crate::platform::win::system;
+            let ok = gio::spawn_blocking(move || (!system::eject_with_windows(&id)).then(|| system::eject(&id))).await;
             let Some(rt) = weak.upgrade() else { return };
+            if matches!(ok, Ok(None)) {
+                return; // sigue en la ventana de Windows
+            }
             let rt = rt.borrow();
-            Self::ejected(&mut rt.core.borrow_mut(), &name, matches!(ok, Ok(true)));
+            Self::ejected(&mut rt.core.borrow_mut(), &name, matches!(ok, Ok(Some(true))));
             rt.scan_drives(false);
         });
     }
@@ -2562,6 +2566,9 @@ impl Runtime {
         }
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
+            #[cfg(windows)]
+            let read = gio::spawn_blocking(crate::platform::win::system::failed_services).await.ok().flatten();
+            #[cfg(not(windows))]
             let read = gio::spawn_blocking(|| {
                 let run = |user: bool| {
                     let scope = if user { "--user" } else { "--system" };
@@ -3603,21 +3610,17 @@ impl Runtime {
         let Some(mem) = memrelief::meminfo() else { return };
         match self.relief.check(epoch(), &mem) {
             memrelief::Next::Nothing => {}
-            memrelief::Next::Snapshot => self.relief.before = memrelief::read_apps(&memrelief::apps_dir()),
+            memrelief::Next::Snapshot => self.relief.before = memrelief::apps(),
             memrelief::Next::Act { secs, need, swap_full } => {
                 self.relief_busy = true;
                 let before = std::mem::take(&mut self.relief.before);
                 let weak = self.weak();
                 glib::MainContext::default().spawn_local(async move {
                     let got = gio::spawn_blocking(move || {
-                        let root = memrelief::apps_dir();
-                        let asked = if swap_full { Vec::new() } else { memrelief::plan(&before, &memrelief::read_apps(&root), secs, need) };
-                        for (group, size) in &asked {
-                            memrelief::reclaim(&root, group, *size);
-                        }
+                        let asked = if swap_full { Vec::new() } else { memrelief::plan(&before, &memrelief::apps(), secs, need) };
+                        let apps = memrelief::relieve(&asked);
                         let after = memrelief::meminfo().map_or(mem.avail, |m| m.avail);
                         let freed = if asked.is_empty() { 0 } else { after.saturating_sub(mem.avail) };
-                        let apps: Vec<String> = asked.iter().map(|(g, _)| memrelief::app_name(g)).collect();
                         (freed, apps, memrelief::biggest(3))
                     })
                     .await;
@@ -4221,5 +4224,87 @@ impl Runtime {
             card.image = image;
             core.show_event(9.0, card);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Las mismas órdenes que lanzan los botones, contra un remoto en una carpeta temporal.
+    #[test]
+    fn git_de_punta_a_punta() {
+        let root = std::env::temp_dir().join(format!("isla-git-{}", std::process::id()));
+        let (remote, a, b) = (root.join("remoto.git"), root.join("uno"), root.join("dos con espacio y ñ"));
+        std::fs::create_dir_all(&root).unwrap();
+        let text = |p: &Path| p.to_str().unwrap().to_string();
+        let (r, a, b) = (text(&remote), text(&a), text(&b));
+        let run = |repo: &str, args: &[&str]| git_run(repo, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let ok = |repo: &str, args: &[&str]| {
+            let (done, msg) = run(repo, args);
+            assert!(done, "{args:?}: {msg}");
+        };
+        let write = |repo: &str, file: &str, body: &str| std::fs::write(Path::new(repo).join(file), body).unwrap();
+        ok(&text(&root), &["init", "-q", "--bare", "-b", "main", &r]);
+        for dir in [&a, &b] {
+            ok(&text(&root), &["clone", "-q", &r, dir]);
+            for (k, v) in [("user.name", "Prueba"), ("user.email", "prueba@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+                ok(dir, &["config", k, v]);
+            }
+        }
+        // primer commit y publicar la rama
+        ok(&a, &["switch", "-C", "main"]);
+        write(&a, "año.txt", "1\n");
+        assert_eq!(repo_detail(&a).files[0].path, "año.txt");
+        ok(&a, &["add", "--", "año.txt"]);
+        ok(&a, &["commit", "-m", "Añade el año"]);
+        ok(&a, &["push", "-u", "origin", "HEAD"]);
+        let d = repo_detail(&a);
+        assert_eq!((d.branch.as_str(), d.upstream.as_deref(), d.log[0].subject.as_str()), ("main", Some("origin/main"), "Añade el año"));
+        // la otra copia baja y publica una rama
+        ok(&b, &["pull", "--ff-only"]);
+        ok(&b, &["switch", "-c", "nueva"]);
+        write(&b, "b.txt", "b\n");
+        ok(&b, &["add", "--", "b.txt"]);
+        ok(&b, &["commit", "-m", "b"]);
+        ok(&b, &["push", "-u", "origin", "HEAD"]);
+        // la primera la ve, la sigue y la fusiona
+        ok(&a, &["fetch", "--prune"]);
+        assert_eq!(repo_detail(&a).remote_only, ["origin/nueva"]);
+        ok(&a, &["switch", "--track", "origin/nueva"]);
+        ok(&a, &["switch", "main"]);
+        ok(&a, &["merge", "--no-edit", "nueva"]);
+        assert_eq!(repo_detail(&a).ahead, 1);
+        ok(&a, &["push"]);
+        assert_eq!(repo_detail(&a).ahead, 0);
+        // stash: guardar, aplicar y borrar
+        write(&a, "suelto.txt", "x");
+        ok(&a, &["stash", "push", "--include-untracked"]);
+        let d = repo_detail(&a);
+        assert!(d.files.is_empty() && d.stashes.len() == 1);
+        ok(&a, &["stash", "pop", &d.stashes[0].0]);
+        assert_eq!(repo_detail(&a).files.len(), 1);
+        ok(&a, &["stash", "push", "--include-untracked"]);
+        ok(&a, &["stash", "drop", "stash@{0}"]);
+        assert!(repo_detail(&a).stashes.is_empty());
+        // un conflicto se ve y se puede cancelar
+        for (switch, body) in [(&["switch", "-c", "choque"][..], "2\n"), (&["switch", "main"], "3\n")] {
+            ok(&a, switch);
+            write(&a, "año.txt", body);
+            ok(&a, &["commit", "-am", "choque"]);
+        }
+        assert!(!run(&a, &["merge", "--no-edit", "choque"]).0);
+        assert!(repo_detail(&a).merging);
+        ok(&a, &["merge", "--abort"]);
+        assert!(!repo_detail(&a).merging);
+        // subir sin haber bajado: falla y lo dice
+        write(&b, "c.txt", "c\n");
+        ok(&b, &["switch", "main"]);
+        ok(&b, &["add", "."]);
+        ok(&b, &["commit", "-m", "c"]);
+        ok(&a, &["push"]);
+        let (done, msg) = run(&b, &["push"]);
+        assert!(!done && !msg.is_empty());
+        std::fs::remove_dir_all(&root).ok();
     }
 }

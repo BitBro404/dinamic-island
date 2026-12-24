@@ -43,13 +43,20 @@ pub fn toggle_mute() -> Result<()> {
     unsafe { e.SetMute(!e.GetMute()?.as_bool(), std::ptr::null()) }
 }
 
-/// Apps con un flujo abierto en cualquier salida, o en cualquier micrófono.
-pub fn users(mic: bool) -> Result<Vec<String>> {
-    let mut names = BTreeSet::new();
+/// Salidas (o micrófonos) conectados. Abrirlos es lo caro: conviene guardarlos unos segundos.
+pub fn managers(mic: bool) -> Result<Vec<IAudioSessionManager2>> {
     unsafe {
         let list = devices()?.EnumAudioEndpoints(if mic { eCapture } else { eRender }, DEVICE_STATE_ACTIVE)?;
-        for i in 0..list.GetCount()? {
-            let sessions = activate::<IAudioSessionManager2>(&list.Item(i)?)?.GetSessionEnumerator()?;
+        (0..list.GetCount()?).map(|i| activate(&list.Item(i)?)).collect()
+    }
+}
+
+/// Apps con un flujo abierto en alguno.
+pub fn users(managers: &[IAudioSessionManager2]) -> Result<Vec<String>> {
+    let mut names = BTreeSet::new();
+    unsafe {
+        for m in managers {
+            let sessions = m.GetSessionEnumerator()?;
             for j in 0..sessions.GetCount()? {
                 let s: IAudioSessionControl2 = sessions.GetSession(j)?.cast()?;
                 let pid = s.GetProcessId().unwrap_or(0);

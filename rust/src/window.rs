@@ -1451,7 +1451,8 @@ impl Islands {
         let ahora = Instant::now();
         let t = self.core.borrow_mut().tick(ahora, SystemTime::now());
         let cuenta = self.core.borrow().timer_remaining(ahora).is_some();
-        if t.publish || t.minute_changed || cuenta {
+        let open = || self.windows.values().any(|w| w.inner.state.borrow().hover);
+        if t.publish || t.minute_changed || cuenta || (t.panel && open()) {
             self.update_all();
         }
     }

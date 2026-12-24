@@ -64,6 +64,8 @@ pub enum ArtState {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tick {
+    /// Hay datos nuevos para el panel, si está abierto.
+    pub panel: bool,
     pub publish: bool,
     pub timer_finished: bool,
     pub minute_changed: bool,
@@ -146,6 +148,8 @@ pub struct CoreState {
     versions: HashMap<String, u64>,
     pending: Vec<String>,
     dirty: bool,
+    /// Todo lo pendiente es del panel.
+    only_panel: bool,
     event: Option<Notice>,
     event_until: Option<Instant>,
     timer_end: Option<Instant>,
@@ -186,6 +190,7 @@ impl CoreState {
             versions: HashMap::new(),
             pending: Vec::new(),
             dirty: false,
+            only_panel: false,
             event: None,
             event_until: None,
             timer_end: None,
@@ -220,11 +225,19 @@ impl CoreState {
         self.touch();
     }
 
+    /// Cambió algo que solo se ve con el panel abierto: con él cerrado no hay que repintar.
+    pub fn changed_in_panel(&mut self, kind: &str) {
+        let only_panel = self.only_panel || !self.dirty;
+        self.changed(kind);
+        self.only_panel = only_panel;
+    }
+
     pub fn on_wake(&mut self, f: Rc<dyn Fn()>) {
         self.wake = Some(f);
     }
 
     fn touch(&mut self) {
+        self.only_panel = false;
         if !std::mem::replace(&mut self.dirty, true) {
             if let Some(f) = &self.wake {
                 f();
@@ -459,7 +472,7 @@ impl CoreState {
 
     /// Un tic: solo publica si algo cambió o si venció un temporizador.
     pub fn tick(&mut self, now: Instant, wall: SystemTime) -> Tick {
-        let dirty = self.dirty;
+        let (dirty, only_panel) = (self.dirty, self.only_panel);
         let mut out = Tick {
             recorder_active: self.recorder_active,
             ..Default::default()
@@ -500,7 +513,8 @@ impl CoreState {
                 self.changed("reminders");
             }
         }
-        out.publish |= dirty || self.recorder_active;
+        out.publish |= (dirty && !only_panel) || self.recorder_active;
+        out.panel = dirty;
         self.dirty = false;
         out
     }

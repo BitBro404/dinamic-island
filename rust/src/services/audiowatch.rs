@@ -185,7 +185,8 @@ pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
         let mut probe: Option<(audio::Loopback, Analyzer)> = None;
         let mut output = audio::endpoint();
         let mut window = vec![0i16; CHUNK];
-        let (mut volume_at, mut streams_at) = (None::<Instant>, None::<Instant>);
+        let (mut volume_at, mut streams_at, mut devices_at) = (None::<Instant>, None::<Instant>, None::<Instant>);
+        let (mut speakers, mut mics) = (Vec::new(), Vec::new());
         let due = |at: &mut Option<Instant>, ms: u64| {
             let now = at.is_none_or(|t| t.elapsed() >= Duration::from_millis(ms));
             if now {
@@ -208,8 +209,17 @@ pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
             }
             if due(&mut streams_at, u64::from(crate::services::intervals::AUDIO)) {
                 output = audio::endpoint(); // pudo cambiar la salida elegida
-                let outputs = audio::users(false).unwrap_or_default();
-                if set_streams(&meter, outputs, audio::users(true).unwrap_or_default()) {
+                let read = audio::users(&speakers).and_then(|out| Ok((out, audio::users(&mics)?)));
+                // cada 10 s, o si se desconectó uno, se vuelven a buscar los dispositivos
+                let read = if due(&mut devices_at, 10_000) || read.is_err() {
+                    speakers = audio::managers(false).unwrap_or_default();
+                    mics = audio::managers(true).unwrap_or_default();
+                    audio::users(&speakers).and_then(|out| Ok((out, audio::users(&mics)?)))
+                } else {
+                    read
+                };
+                let (outputs, mic) = read.unwrap_or_default();
+                if set_streams(&meter, outputs, mic) {
                     wake();
                 }
                 let want = meter.enabled.load(Ordering::Relaxed) && !meter.live().outputs.is_empty();

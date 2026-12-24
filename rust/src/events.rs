@@ -681,9 +681,9 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         let big: Vec<String> = top.iter().map(|(n, b)| format!("{n} {}", size(*b))).collect();
         let big = format!("Lo que más ocupa: {}.", big.join(", "));
         let (title, body) = if freed >= 50 << 20 {
-            (format!("Memoria liberada · {}", size(freed)), format!("Pasó a swap lo que no usaban: {}. {big}", apps.join(", ")))
+            (format!("Memoria liberada · {}", size(freed)), format!("{}: {}. {big}", if cfg!(windows) { "Era de apps en reposo" } else { "Pasó a swap lo que no usaban" }, apps.join(", ")))
         } else {
-            let why = if swap_full { "La swap está casi llena o no hay. " } else { "No había apps en reposo que aliviar. " };
+            let why = if swap_full { if cfg!(windows) { "El archivo de paginación está casi lleno o no hay. " } else { "La swap está casi llena o no hay. " } } else { "No había apps en reposo que aliviar. " };
             (format!("Memoria al {used:.0} %"), format!("{why}{big}"))
         };
         self.system(10.0, Notice::card("utilities-system-monitor-symbolic", "Memoria", &title, &body));

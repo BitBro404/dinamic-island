@@ -130,3 +130,21 @@ fn aviso_de_teams_se_clasifica() {
     let got = &core.notifications()[0];
     assert_eq!((got.ms.as_deref(), got.app.as_str(), got.body.as_str()), (Some("teams"), "Microsoft Teams", "hola"));
 }
+
+#[test]
+fn los_datos_del_panel_no_repintan_la_isla_cerrada() {
+    let mut core = CoreState::new();
+    let mut tick = |f: fn(&mut CoreState)| {
+        f(&mut core);
+        let t = core.tick(Instant::now(), SystemTime::now());
+        (t.publish, t.panel)
+    };
+    tick(|_| {});
+    assert_eq!(tick(|_| {}), (false, false));
+    assert_eq!(tick(|c| c.changed_in_panel("sys")), (false, true));
+    assert_eq!(tick(|c| c.changed("media")), (true, true));
+    // junto a otro cambio, en cualquier orden, sí se repinta
+    assert_eq!(tick(|c| (c.changed_in_panel("sys"), c.changed("media")).1), (true, true));
+    assert_eq!(tick(|c| (c.changed("media"), c.changed_in_panel("net")).1), (true, true));
+    assert_eq!(tick(|_| {}), (false, false));
+}

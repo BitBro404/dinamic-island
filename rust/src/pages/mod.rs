@@ -211,7 +211,11 @@ pub static FEATURES: &[Feature] = &[
     Feature {
         key: "mem_relief",
         title: "Liberar memoria",
-        desc: "Con la RAM al 90 % pasa a swap lo que no usan las apps en reposo. No cierra nada; volver a una puede tardar un segundo",
+        desc: if cfg!(windows) {
+            "Con la RAM al 90 % libera la que no usan las apps en reposo. No cierra nada; volver a una puede tardar un segundo"
+        } else {
+            "Con la RAM al 90 % pasa a swap lo que no usan las apps en reposo. No cierra nada; volver a una puede tardar un segundo"
+        },
     },
     Feature {
         key: "netmon",
@@ -266,7 +270,11 @@ pub static FEATURES: &[Feature] = &[
     Feature {
         key: "units",
         title: "Servicios caídos",
-        desc: "En Sistema, las unidades systemd fallidas (del sistema y tuyas) con sus logs y un botón para reiniciarlas. Avisa cuando falla una",
+        desc: if cfg!(windows) {
+            "En Sistema, los servicios automáticos de Windows que se pararon con un error. Avisa cuando falla uno"
+        } else {
+            "En Sistema, las unidades systemd fallidas (del sistema y tuyas) con sus logs y un botón para reiniciarlas. Avisa cuando falla una"
+        },
     },
     Feature {
         key: "disk",

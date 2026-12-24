@@ -636,9 +636,11 @@ impl View for SystemView {
                 add(label("SERVICIOS CAÍDOS", Some("section")).upcast_ref());
                 for u in &o.failed {
                     let b = gtk::Box::new(Orientation::Horizontal, 4);
-                    b.pack_start(&icon_button("utilities-terminal-symbolic", "Ver logs", &self.cmd, Cmd::UnitLogs(u.unit.clone(), u.user)), false, false, 0);
-                    let tip = if u.user { "Reiniciar" } else { "Reiniciar (sudo te pide la contraseña en la terminal)" };
-                    b.pack_start(&icon_button("view-refresh-symbolic", tip, &self.cmd, Cmd::UnitRestart(u.unit.clone(), u.user)), false, false, 0);
+                    if !cfg!(windows) {
+                        b.pack_start(&icon_button("utilities-terminal-symbolic", "Ver logs", &self.cmd, Cmd::UnitLogs(u.unit.clone(), u.user)), false, false, 0);
+                        let tip = if u.user { "Reiniciar" } else { "Reiniciar (sudo te pide la contraseña en la terminal)" };
+                        b.pack_start(&icon_button("view-refresh-symbolic", tip, &self.cmd, Cmd::UnitRestart(u.unit.clone(), u.user)), false, false, 0);
+                    }
                     let name = u.unit.replace("\\x2d", "-");
                     let sub = format!("{} · {}", if u.user { "tuyo" } else { "del sistema" }, u.desc);
                     add(row("dialog-error-symbolic", name.trim_end_matches(".service"), &sub, Some("red"), None, Some(b.upcast_ref())).upcast_ref());

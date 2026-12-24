@@ -43,6 +43,9 @@ pub fn parse_meminfo(text: &str) -> Option<Mem> {
 }
 
 pub fn meminfo() -> Option<Mem> {
+    #[cfg(windows)]
+    return crate::platform::win::memory::mem();
+    #[cfg(not(windows))]
     parse_meminfo(&fs::read_to_string("/proc/meminfo").ok()?)
 }
 
@@ -101,6 +104,33 @@ pub fn read_apps(root: &Path) -> Apps {
     out
 }
 
+/// Apps del usuario ahora. En Windows el grupo es el nombre del programa.
+pub fn apps() -> Apps {
+    #[cfg(windows)]
+    return crate::platform::win::memory::apps();
+    #[cfg(not(windows))]
+    read_apps(&apps_dir())
+}
+
+/// Alivia las apps de `plan` y da sus nombres.
+pub fn relieve(asked: &[(String, u64)]) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        asked.iter().for_each(|(name, _)| crate::platform::win::memory::trim(name));
+        if !asked.is_empty() {
+            // lo modificado cuenta como libre cuando Windows termina de guardarlo
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        asked.iter().map(|(name, _)| name.clone()).collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let root = apps_dir();
+        asked.iter().for_each(|(group, size)| reclaim(&root, group, *size));
+        asked.iter().map(|(group, _)| app_name(group)).collect()
+    }
+}
+
 /// [(grupo, bytes)] que se piden: apps en segundo plano, primero las más quietas, hasta sumar `need`.
 pub fn plan(before: &Apps, after: &Apps, secs: f64, need: f64) -> Vec<(String, u64)> {
     let mut idle: Vec<(f64, &String, u64)> = after
@@ -133,6 +163,18 @@ pub fn reclaim(root: &Path, group: &str, size: u64) {
 
 /// [(nombre, bytes)] de los programas con más memoria propia (sin contar la compartida).
 pub fn biggest(n: usize) -> Vec<(String, u64)> {
+    #[cfg(windows)]
+    let by = crate::platform::win::memory::by_name();
+    #[cfg(not(windows))]
+    let by = by_name();
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(n);
+    v
+}
+
+#[cfg(not(windows))]
+fn by_name() -> HashMap<String, u64> {
     // shortcut: páginas de 4 KiB (x86_64); leer el tamaño real si se compila para arm64 con 16/64 KiB
     let page = 4096u64;
     let mut by: HashMap<String, u64> = HashMap::new();
@@ -146,10 +188,7 @@ pub fn biggest(n: usize) -> Vec<(String, u64)> {
             *by.entry(comm.trim().to_string()).or_default() += f[1].saturating_sub(f[2]) * page;
         }
     }
-    let mut v: Vec<_> = by.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1));
-    v.truncate(n);
-    v
+    by
 }
 
 /// Qué hacer en esta vuelta.

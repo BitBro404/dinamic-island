@@ -170,7 +170,12 @@ impl HomeView {
             .iter()
             .map(|(key, icon, title)| {
                 let cb = cmd.clone();
-                let toggle = move || (cb.borrow())(Cmd::Quick(key));
+                let c = match *key {
+                    "dnd" if cfg!(windows) => Cmd::Settings("notifications"),
+                    "night" if cfg!(windows) => Cmd::Settings("night"),
+                    key => Cmd::Quick(key),
+                };
+                let toggle = move || (cb.borrow())(c.clone());
                 let open = matches!(*key, "wifi" | "bt").then(|| {
                     let cb = cmd.clone();
                     move || (cb.borrow())(Cmd::Go(key))
@@ -443,6 +448,8 @@ impl HomeView {
             (v, text.to_string(), None)
         };
         let icon = |v: Option<bool>, yes, no| Some(if v == Some(true) { yes } else { no });
+        // Windows no deja cambiarla desde una app: la casilla abre Configuración
+        let link = |v: Option<bool>, yes: &str| if cfg!(windows) && v != Some(true) { (v, "Abrir".to_string(), None) } else { on(v, yes) };
         // (encendida, texto, icono), en el orden de `TILES`
         let states: [(Option<bool>, String, Option<&str>); 9] = [
             (
@@ -464,9 +471,9 @@ impl HomeView {
                 ),
             ),
             on(q.airplane, "Activado"),
-            on(q.dnd, "Activado"),
+            link(q.dnd, "Activado"),
             on(q.dark, "Activado"),
-            on(q.night, "Activada"),
+            link(q.night, "Activada"),
             (
                 q.profile.as_ref().map(|p| p == "power-saver"),
                 s.saver.clone(),
