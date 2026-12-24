@@ -158,3 +158,11 @@ fn inhibit_usa_los_argumentos_documentados() {
         ]
     );
 }
+
+#[test]
+fn las_copias_de_gestores_de_contrasenas_no_se_guardan() {
+    use isla_dinamica::platform::clipboard::{storable, SECRET_HINT};
+    assert!(storable(&["UTF8_STRING".into(), "text/plain".into()]));
+    assert!(!storable(&["UTF8_STRING".into(), SECRET_HINT.into()]));
+    assert!(!storable(&[]));
+}
