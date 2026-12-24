@@ -438,6 +438,20 @@ impl IslandWindow {
             }
             Proceed
         }, Proceed));
+        // un campo activado por código (clave del Wi-Fi, recordatorios) también necesita el teclado
+        win.connect_set_focus(con!(|i, _, w| {
+            if w.is_some_and(|w| w.is::<gtk::Entry>()) {
+                Inner::ask_keyboard(&i);
+            }
+        }, ()));
+        // escribir mantiene abierto el panel; al pasar a otra ventana, se cierra
+        win.connect_focus_out_event(con!(|i, _, _| {
+            let fuera = { let s = i.state.borrow(); s.hover && !s.inside };
+            if fuera {
+                Inner::leave(&i);
+            }
+            Proceed
+        }, Proceed));
         win.connect_key_press_event(con!(|i, _, e| {
             if e.keyval() != gdk::keys::constants::Escape || !i.state.borrow().hover {
                 return Proceed;
@@ -466,9 +480,14 @@ impl IslandWindow {
                 None => Proceed,
             }
         }, Proceed));
-        inner
-            .gesture
-            .connect_drag_begin(con!(|i, _, _, _| Inner::press(&i), ()));
+        inner.gesture.connect_drag_begin(con!(|i, g, _, _| {
+            // un campo de texto se queda con el clic: sin esto la ventana nunca pide el teclado
+            let mut ev = g.last_event(None);
+            if ev.as_mut().and_then(|e| gtk::event_widget(e)).is_some_and(|w| w.is::<gtk::Entry>()) {
+                Inner::ask_keyboard(&i);
+            }
+            Inner::press(&i);
+        }, ()));
         inner
             .gesture
             .connect_drag_end(con!(|i, _, dx, dy| Inner::drag_end(&i, dx, dy), ()));
@@ -1036,6 +1055,16 @@ impl Inner {
         self.panel.go(page);
         self.state.borrow_mut().nav_t = ahora();
         self.set_hover(true);
+    }
+
+    /// Pide el teclado en el siguiente giro: el foco puede cambiar con el estado prestado.
+    fn ask_keyboard(me: &Rc<Self>) {
+        let weak = Rc::downgrade(me);
+        glib::idle_add_local_once(move || {
+            if let Some(i) = weak.upgrade() {
+                i.state.borrow().placement.focus(&i.win);
+            }
+        });
     }
 
     fn press(me: &Rc<Self>) {
