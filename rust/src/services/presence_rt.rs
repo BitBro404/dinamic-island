@@ -68,6 +68,10 @@ fn python() -> (PathBuf, PathBuf) {
 
 /// Paquete Python con `camera_worker`: el instalado o, si no, el del repo.
 fn python_root() -> Option<PathBuf> {
+    // en Windows se instala junto al programa
+    #[cfg(windows)]
+    let installed = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    #[cfg(not(windows))]
     let installed = gtk::glib::user_data_dir().join("isla-dinamica");
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     [installed, repo].into_iter().find(|p| p.join("isla_dinamica/services/camera_worker.py").exists())
@@ -389,7 +393,6 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
     let mut svc = PresenceService::new(Gallery::load(gallery_path()), config, deps);
     let mut idle: Option<(u32, IdleWatch)> = None;
     let mut result: Option<String> = None;
-    let mut enrolling = false;
     loop {
         let on_now = on.load(Relaxed);
         // la inactividad se vigila solo mientras la función está encendida
@@ -411,11 +414,18 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
                 result = Some("Rostro borrado".into());
             }
             Ok(PCmd::Enroll) => {
-                enrolling = true;
                 svc.set_enrolling(true);
-                publish(&svc, &snap, &changed, enrolling, &Some("Mirando…".into()), &error);
-                result = Some(enroll(&mut svc, &model, &error));
-                enrolling = false;
+                let say = |svc: &PresenceService, text: &str| publish(svc, &snap, &changed, true, &Some(text.into()), &error);
+                if !models_dir().join(SFACE.name).exists() {
+                    say(&svc, "Descargando el reconocimiento (38 MB, solo la primera vez)…");
+                }
+                result = Some(match fetch_models() {
+                    Ok(()) => {
+                        say(&svc, "Mirando…");
+                        enroll(&mut svc, &model, &error)
+                    }
+                    Err(e) => e,
+                });
                 svc.set_enrolling(false);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -425,20 +435,21 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
             probe(&cv, &mut probed);
         }
         svc.tick();
-        publish(&svc, &snap, &changed, enrolling, &result, &error);
+        publish(&svc, &snap, &changed, false, &result, &error);
     }
 }
 
-fn enroll(svc: &mut PresenceService, model: &Arc<Mutex<ModelCheck>>, error: &Arc<Mutex<Option<String>>>) -> String {
+fn fetch_models() -> Result<(), String> {
     let fetch = |url: &str| -> Result<Vec<u8>, ()> {
         let r = ureq::get(url).timeout(Duration::from_secs(120)).call().map_err(|_| ())?;
         let mut buf = Vec::new();
         std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 64 << 20), &mut buf).map_err(|_| ())?;
         Ok(buf)
     };
-    if let Err(e) = models::ensure_models(&fetch, &models_dir(), models::sha256sum_hex, &MODELS) {
-        return format!("Error: {e:?}");
-    }
+    models::ensure_models(&fetch, &models_dir(), models::sha256sum_hex, &MODELS).map(|_| ()).map_err(|e| format!("Error: {e:?}"))
+}
+
+fn enroll(svc: &mut PresenceService, model: &Arc<Mutex<ModelCheck>>, error: &Arc<Mutex<Option<String>>>) -> String {
     let mut w = Worker { root: python_root(), cv: Arc::new(AtomicBool::new(true)), model: model.clone(), error: error.clone() };
     for _ in 0..3 {
         let Some(cap) = w.capture() else { continue };
