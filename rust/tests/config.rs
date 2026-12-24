@@ -81,6 +81,15 @@ fn guarda_atomico_con_0600_y_conserva_claves_nuevas() {
 }
 
 #[test]
+fn carpeta_para_clonar() {
+    assert!(Config::from_json("{}").clone_dir.is_none());
+    assert!(Config::from_json(r#"{"clone_dir": "relativa"}"#).clone_dir.is_none());
+    let c = Config::from_json(r#"{"clone_dir": "~/repos"}"#);
+    let back = Config::from_json(&serde_json::to_string(&c).unwrap());
+    assert_eq!(back.clone_dir.as_deref(), Some("~/repos"));
+}
+
+#[test]
 fn presencia_guarda_si_reconoce_el_rostro() {
     let c = Config::from_json(r#"{"presence": {"identity": false, "start": "07:30"}}"#);
     assert!(!c.presence.identity);

@@ -296,6 +296,12 @@ pub struct GhInfo {
     pub busy: Vec<String>,
     /// PR abierta en su página de detalle.
     pub pr: Option<crate::dev::github::PrDetail>,
+    /// Cada cuenta de `gh` con sus repos, del más reciente al más viejo.
+    pub repos: Vec<(String, Vec<crate::dev::github::Remote>)>,
+    /// Repos que se están clonando.
+    pub cloning: Vec<String>,
+    /// Carpeta donde se clonan.
+    pub clone_dir: String,
 }
 
 /// Sistemas: servicios caídos, discos y hosts vigilados.

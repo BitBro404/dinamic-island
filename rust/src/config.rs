@@ -80,6 +80,8 @@ pub struct Config {
     pub features: HashMap<String, bool>,
     pub collapsed: Vec<String>,
     pub git_folders: Vec<String>,
+    /// Dónde se clonan los repos de GitHub; None = la primera carpeta vigilada.
+    pub clone_dir: Option<String>,
     pub github_account: Option<String>,
     pub account_folders: BTreeMap<String, Vec<String>>,
     pub git_ignored: Vec<String>,
@@ -100,6 +102,7 @@ impl Default for Config {
             features: HashMap::new(),
             collapsed: Vec::new(),
             git_folders: vec!["~/Documentos/WM".into()],
+            clone_dir: None,
             github_account: None,
             account_folders: BTreeMap::new(),
             git_ignored: Vec::new(),
@@ -179,6 +182,11 @@ impl Config {
             }
             c.git_ignored = vistos;
         }
+        c.clone_dir = obj
+            .get("clone_dir")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("~/") || s.starts_with('/'))
+            .map(str::to_string);
         if let Some(Value::Array(v)) = obj.get("git_folders") {
             c.git_folders = v
                 .iter()
@@ -311,6 +319,7 @@ const CONOCIDAS: &[&str] = &[
     "features",
     "collapsed",
     "git_folders",
+    "clone_dir",
     "github_account",
     "account_folders",
     "git_ignored",
