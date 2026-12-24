@@ -1,5 +1,6 @@
 //! Lo que suena: volumen, qué apps reproducen, si hay llamada y el nivel real por bandas.
 //! Espejo de `services/audio.py`, pero sin sondeo: `pactl subscribe` avisa de cada cambio.
+#![cfg_attr(windows, allow(unused_imports))] // los usa la parte de Linux
 
 use crate::platform::audio::{parse_volume, read_command};
 use crate::services::exec;
@@ -168,13 +169,103 @@ impl Analyzer {
     }
 }
 
+#[cfg(not(windows))]
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
     Volume,
     Streams,
 }
 
+/// Un solo hilo: el volumen cada 250 ms, las apps cada segundo y medio y el sonido cada 50 ms, solo si algo suena.
+#[cfg(windows)]
+pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
+    use crate::platform::win::audio;
+    let meter = meter.clone();
+    std::thread::spawn(move || {
+        let mut probe: Option<(audio::Loopback, Analyzer)> = None;
+        let mut output = audio::endpoint();
+        let mut window = vec![0i16; CHUNK];
+        let (mut volume_at, mut streams_at) = (None::<Instant>, None::<Instant>);
+        let due = |at: &mut Option<Instant>, ms: u64| {
+            let now = at.is_none_or(|t| t.elapsed() >= Duration::from_millis(ms));
+            if now {
+                *at = Some(Instant::now());
+            }
+            now
+        };
+        loop {
+            if due(&mut volume_at, 250) {
+                // sin salida de sonido se conserva el último valor
+                if let Ok(v) = output.as_ref().map_err(Clone::clone).and_then(audio::volume) {
+                    let mut live = meter.live();
+                    let changed = !live.ready || live.volume != v;
+                    (live.volume, live.ready) = (v, true);
+                    drop(live);
+                    if changed {
+                        wake();
+                    }
+                }
+            }
+            if due(&mut streams_at, u64::from(crate::services::intervals::AUDIO)) {
+                output = audio::endpoint(); // pudo cambiar la salida elegida
+                let outputs = audio::users(false).unwrap_or_default();
+                if set_streams(&meter, outputs, audio::users(true).unwrap_or_default()) {
+                    wake();
+                }
+                let want = meter.enabled.load(Ordering::Relaxed) && !meter.live().outputs.is_empty();
+                if !want || probe.as_ref().is_some_and(|p| !p.0.current()) {
+                    probe = None;
+                }
+                if want && probe.is_none() {
+                    probe = audio::Loopback::new().ok().map(|l| (l, Analyzer::default()));
+                }
+            }
+            if let Some((source, analyzer)) = &mut probe {
+                let had = window.len();
+                if source.read(&mut window).is_err() {
+                    probe = None; // se quitó el dispositivo
+                } else {
+                    if window.len() == had {
+                        window.resize(had + CHUNK, 0); // en silencio no llega nada
+                    }
+                    window.drain(..window.len() - CHUNK);
+                    measure(&meter, analyzer, &window);
+                }
+            }
+            if probe.is_none() {
+                let mut live = meter.live();
+                (live.levels, live.level) = (None, 0.0);
+            }
+            std::thread::sleep(Duration::from_millis(if probe.is_some() { 50 } else { 250 }));
+        }
+    });
+}
+
+/// Publica un tramo de sonido ya medido.
+fn measure(meter: &Meter, an: &mut Analyzer, x: &[i16]) {
+    let detail = meter.live().detail_until.is_some_and(|t| Instant::now() < t);
+    let (levels, level, rms) = an.analyze(x, detail);
+    let mut live = meter.live();
+    (live.levels, live.level) = (Some(levels), level);
+    if rms > 0.004 {
+        live.loud_at = Some(Instant::now());
+    }
+}
+
+/// Guarda qué apps suenan o graban; `true` si cambió algo.
+fn set_streams(meter: &Meter, outputs: Vec<String>, mic: Vec<String>) -> bool {
+    let call = mic.iter().find(|a| outputs.contains(a)).cloned();
+    let mut live = meter.live();
+    if call != live.call {
+        live.call_since = call.is_some().then(Instant::now);
+    }
+    let changed = (&live.outputs, &live.mic, &live.call) != (&outputs, &mic, &call);
+    (live.outputs, live.mic, live.call) = (outputs, mic, call);
+    changed
+}
+
 /// Arranca los hilos. `wake` se llama desde ellos cuando cambia algo que se ve.
+#[cfg(not(windows))]
 pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -200,6 +291,7 @@ pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || watch(&meter, &rx, wake));
 }
 
+#[cfg(not(windows))]
 fn watch(meter: &Arc<Meter>, rx: &Receiver<Change>, wake: impl Fn()) {
     let mut probe: Option<Child> = None;
     let (mut volume, mut streams) = (true, true);
@@ -243,12 +335,14 @@ fn watch(meter: &Arc<Meter>, rx: &Receiver<Change>, wake: impl Fn()) {
     }
 }
 
+#[cfg(not(windows))]
 fn run(argv: &[&str]) -> Option<String> {
     let out = exec::output(argv[0], &argv[1..], &[("LC_ALL", "C")]).ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(text)
 }
 
+#[cfg(not(windows))]
 fn read_volume(meter: &Meter) {
     let backend = if command_exists("wpctl") { "wpctl" } else { "pactl" };
     let Some(argv) = read_command(backend) else { return };
@@ -260,18 +354,15 @@ fn read_volume(meter: &Meter) {
     }
 }
 
+#[cfg(not(windows))]
 fn read_streams(meter: &Meter) {
     let list = |kind| run(&["pactl", "-f", "json", "list", kind]).unwrap_or_default();
     let outputs = output_users(&list("sink-inputs"));
     let mic = mic_users_from_json(&list("source-outputs"));
-    let call = mic.iter().find(|a| outputs.contains(a)).cloned();
-    let mut live = meter.live();
-    if call != live.call {
-        live.call_since = call.is_some().then(Instant::now);
-    }
-    (live.outputs, live.mic, live.call) = (outputs, mic, call);
+    set_streams(meter, outputs, mic);
 }
 
+#[cfg(not(windows))]
 fn start_probe(meter: &Arc<Meter>) -> Option<Child> {
     let sink = run(&["pactl", "get-default-sink"])?;
     let device = format!("{}.monitor", sink.trim());
@@ -306,13 +397,7 @@ fn start_probe(meter: &Arc<Meter>) -> Option<Child> {
                 .chunks_exact(2)
                 .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect();
-            let detail = meter.live().detail_until.is_some_and(|t| Instant::now() < t);
-            let (levels, level, rms) = an.analyze(&x, detail);
-            let mut live = meter.live();
-            (live.levels, live.level) = (Some(levels), level);
-            if rms > 0.004 {
-                live.loud_at = Some(Instant::now());
-            }
+            measure(&meter, &mut an, &x);
         }
         let mut live = meter.live();
         (live.levels, live.level) = (None, 0.0);

@@ -11,9 +11,9 @@ use crate::platform::chain::Tools;
 use crate::platform::desktop::Desktop;
 use crate::services::exec;
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,22 @@ fn models_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("isla-dinamica/models")
 }
 
+/// Orden que prepara un Python propio con OpenCV. Va en la carpeta del usuario y no en AppData: Windows desvía ahí lo
+/// que escribe el Python de la Microsoft Store. OpenCV 5 ya no trae el detector que se usa.
+/// El instalador de Python no lo añade al PATH, y ahí «python» suele ser el acceso directo a la Store: se busca en el registro.
+pub const INSTALL_WINDOWS: &str = r#"$py = (Get-ItemProperty 'HKCU:\Software\Python\PythonCore\*\InstallPath', 'HKLM:\Software\Python\PythonCore\*\InstallPath' -ErrorAction SilentlyContinue).ExecutablePath | Select-Object -Last 1; if (-not $py) { $py = 'python' }; & $py -m venv "$HOME\.isla-dinamica\python"; & "$HOME\.isla-dinamica\python\Scripts\python.exe" -m pip install "opencv-python-headless<5""#;
+
+/// Python que abre la cámara, y los clasificadores de caras de OpenCV.
+fn python() -> (PathBuf, PathBuf) {
+    const FACES: &str = "haarcascade_frontalface_default.xml";
+    if cfg!(windows) {
+        let dir = gtk::glib::home_dir().join(r".isla-dinamica\python");
+        (dir.join(r"Scripts\python.exe"), dir.join(r"Lib\site-packages\cv2\data").join(FACES))
+    } else {
+        ("python3".into(), PathBuf::from("/usr/share/opencv4/haarcascades").join(FACES))
+    }
+}
+
 /// Paquete Python con `camera_worker`: el instalado o, si no, el del repo.
 fn python_root() -> Option<PathBuf> {
     let installed = gtk::glib::user_data_dir().join("isla-dinamica");
@@ -71,6 +87,11 @@ impl Clock for SysClock {
     fn epoch(&self) -> f64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
     }
+}
+
+/// Detector fino, si ya se descargó al registrar el rostro.
+fn yunet() -> Option<PathBuf> {
+    Some(models_dir().join(models::YUNET.name)).filter(|p| p.exists())
 }
 
 /// SHA-256 del modelo (38 MB) solo cuando cambia el archivo.
@@ -119,15 +140,17 @@ struct Worker {
 impl Worker {
     fn run(&self, req: &Value) -> Result<Value, String> {
         let root = self.root.as_ref().ok_or("Falta el módulo de cámara de Python")?;
+        // se salta el inicio del paquete, que carga GTK: aquí no hace falta y puede no estar instalado
         let code = format!(
-            "import sys; sys.path.insert(0, {:?}); from isla_dinamica.services.camera_worker import main; main()",
-            root.display().to_string()
+            "import sys, types; p = types.ModuleType('isla_dinamica'); p.__path__ = [{:?}]; sys.modules[p.__name__] = p; \
+             from isla_dinamica.services.camera_worker import main; main()",
+            root.join("isla_dinamica").display().to_string()
         );
-        let mut child = Command::new("python3")
-            .args(["-I", "-c", &code])
-            .env_clear()
-            .env("PATH", exec::SAFE_PATH)
-            .env("HOME", gtk::glib::home_dir())
+        let mut cmd = exec::command(&python().0.to_string_lossy());
+        cmd.args(["-I", "-X", "utf8", "-c", &code]).env_clear().env("PATH", exec::SAFE_PATH).env("HOME", gtk::glib::home_dir());
+        #[cfg(windows)]
+        cmd.env("SystemRoot", r"C:\Windows").env("USERPROFILE", gtk::glib::home_dir());
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -162,7 +185,7 @@ impl Detector for Worker {
 
     fn capture(&mut self) -> Option<Capture> {
         let sface = self.model.lock().ok()?.sface();
-        let req = json!({"op": "capture", "device": 0, "gallery": gallery_path(), "sface": sface});
+        let req = json!({"op": "capture", "device": 0, "gallery": gallery_path(), "sface": sface, "yunet": yunet()});
         let r = self.run(&req);
         let mut err = self.error.lock().ok()?;
         let r = match r {
@@ -173,7 +196,7 @@ impl Detector for Worker {
             }
         };
         if !r["seen"].is_boolean() {
-            *err = Some(r["error"].as_str().unwrap_or("Respuesta inválida de la cámara").to_string());
+            *err = Some(r["error"].as_str().unwrap_or("No se pudo abrir la cámara").to_string());
             return None;
         }
         let Some(faces) = faces_of(&r["faces"]) else {
@@ -192,11 +215,10 @@ fn probe(cv: &AtomicBool, last: &mut Option<Instant>) {
     }
     *last = Some(Instant::now());
     // como `FaceDetector.available`: cv2 y, para detectar, los clasificadores de opencv-data o YuNet
-    let haar = std::path::Path::new("/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml").exists();
-    let yunet = models_dir().join(models::YUNET.name).exists();
+    let (python, haar) = python();
     let ok = python_root().is_some()
-        && (haar || yunet)
-        && exec::output_clean("python3", &["-I", "-c", "import cv2"], &[]).is_ok_and(|o| o.status.success());
+        && (haar.exists() || (cfg!(not(windows)) && yunet().is_some()))
+        && exec::output_clean(&python.to_string_lossy(), &["-I", "-c", "import cv2"], &[]).is_ok_and(|o| o.status.success());
     cv.store(ok, Relaxed);
 }
 
@@ -235,12 +257,18 @@ impl Actions for SysActions {
         crate::platform::lock::lock(crate::platform::lock::session_bus().as_ref(), &Tools::real(), &Desktop::real())
     }
     fn screen_off(&mut self) {
+        // Windows apaga la pantalla de bloqueo solo; forzarlo suspendería los portátiles modernos
+        #[cfg(not(windows))]
         crate::platform::screen::apply(crate::platform::lock::session_bus().as_ref(), &Tools::real(), &Desktop::real(), false);
     }
     fn screen_on(&mut self) {
+        #[cfg(not(windows))]
         crate::platform::screen::apply(crate::platform::lock::session_bus().as_ref(), &Tools::real(), &Desktop::real(), true);
     }
     fn clear_clipboard(&mut self) {
+        #[cfg(windows)]
+        let _ = crate::platform::win::clear_clipboard();
+        #[cfg(not(windows))]
         let _ = exec::output("wl-copy", &["--clear"], &[]);
     }
     fn changed(&mut self) {
@@ -250,10 +278,53 @@ impl Actions for SysActions {
     }
 }
 
-/// Inactividad con swayidle; reinicia el proceso cuando cambia el umbral.
-fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<std::process::Child> {
+/// Avisa de inactividad hasta que se suelta.
+struct IdleWatch {
+    #[cfg(windows)]
+    stop: Arc<AtomicBool>,
+    #[cfg(not(windows))]
+    child: std::process::Child,
+}
+
+impl Drop for IdleWatch {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.stop.store(true, Relaxed);
+        #[cfg(not(windows))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Inactividad: se pregunta a Windows cada segundo.
+#[cfg(windows)]
+fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<IdleWatch> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    std::thread::spawn(move || {
+        let mut was = false;
+        while !stopped.load(Relaxed) {
+            let idle = crate::platform::idle::poll_step(after, was, crate::platform::win::idle_ms());
+            if idle != was {
+                was = idle;
+                if tx.send(if idle { PCmd::Idle } else { PCmd::Active }).is_err() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+    Some(IdleWatch { stop })
+}
+
+/// Inactividad con swayidle.
+#[cfg(not(windows))]
+fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<IdleWatch> {
+    use std::io::BufRead;
     let argv = crate::platform::idle::command_owned(after);
-    let mut child = Command::new(&argv[0])
+    let mut child = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .env("PATH", exec::SAFE_PATH)
         .stdin(Stdio::null())
@@ -274,7 +345,7 @@ fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<std::process::Child> {
             }
         }
     });
-    Some(child)
+    Some(IdleWatch { child })
 }
 
 pub fn thumb_of(frame: &[u8]) -> Option<(i32, i32, Vec<u8>)> {
@@ -309,26 +380,25 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
     let deps = PresenceDeps::new(SysClock, worker, SysActions { changed: changed.clone() })
         .with_verifier(WorkerIdentity { model: model.clone() })
         .with_enabled(move || on2.load(Relaxed))
-        .with_busy(|| !crate::services::privacy::camera_users(std::path::Path::new("/proc"), std::process::id()).is_empty());
+        .with_busy(|| {
+            #[cfg(windows)]
+            return !crate::platform::win::system::camera_users().is_empty();
+            #[cfg(not(windows))]
+            !crate::services::privacy::camera_users(std::path::Path::new("/proc"), std::process::id()).is_empty()
+        });
     let mut svc = PresenceService::new(Gallery::load(gallery_path()), config, deps);
-    let mut idle: Option<(u32, std::process::Child)> = None;
+    let mut idle: Option<(u32, IdleWatch)> = None;
     let mut result: Option<String> = None;
     let mut enrolling = false;
     loop {
         let on_now = on.load(Relaxed);
-        // swayidle solo mientras la función está encendida
+        // la inactividad se vigila solo mientras la función está encendida
         let after = pr::check_after(svc.config.minutes, svc.config.warn) as u32;
         if on_now && idle.as_ref().is_none_or(|(a, _)| *a != after) {
-            if let Some((_, mut c)) = idle.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-            idle = idle_watch(after, tx.clone()).map(|c| (after, c));
+            drop(idle.take());
+            idle = idle_watch(after, tx.clone()).map(|w| (after, w));
         } else if !on_now {
-            if let Some((_, mut c)) = idle.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
+            idle = None;
         }
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(PCmd::Idle) => svc.input_idle(SysClock.now()),
@@ -356,10 +426,6 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
         }
         svc.tick();
         publish(&svc, &snap, &changed, enrolling, &result, &error);
-    }
-    if let Some((_, mut c)) = idle {
-        let _ = c.kill();
-        let _ = c.wait();
     }
 }
 

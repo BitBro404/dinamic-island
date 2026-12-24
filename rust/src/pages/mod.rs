@@ -296,7 +296,11 @@ pub static FEATURES: &[Feature] = &[
     Feature {
         key: "long_cmd",
         title: "Comando largo",
-        desc: "Añade una línea a ~/.bashrc (al apagarla la quita). Avisa al terminar órdenes de más de 30 s, en terminales nuevas",
+        desc: if cfg!(windows) {
+            "Añade una línea a tu perfil de PowerShell (al apagarla la quita). Avisa al terminar órdenes de más de 30 s, en terminales nuevas"
+        } else {
+            "Añade una línea a ~/.bashrc (al apagarla la quita). Avisa al terminar órdenes de más de 30 s, en terminales nuevas"
+        },
     },
     Feature {
         key: "bub_more",

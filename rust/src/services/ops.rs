@@ -198,6 +198,13 @@ pub fn check(t: &Target) -> Result<f64, String> {
             std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map(|_| ms()).map_err(|e| e.kind().to_string())
         }
         Target::Ping(host) => {
+            #[cfg(windows)]
+            return super::exec::output("ping", &["-n", "1", "-w", "3000", host], &[])
+                .ok()
+                .and_then(|o| ping_ms(&String::from_utf8_lossy(&o.stdout)))
+                .ok_or_else(|| "sin respuesta".into());
+            #[cfg(not(windows))]
+            {
             let o = super::exec::output("ping", &["-c", "1", "-W", "3", "--", host], &[("LANG", "C")]).map_err(|e| e.to_string())?;
             let out = String::from_utf8_lossy(&o.stdout);
             let t = out.split("time=").nth(1).and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
@@ -206,8 +213,18 @@ pub fn check(t: &Target) -> Result<f64, String> {
                 (true, None) => Ok(ms()),
                 _ => Err("sin respuesta".into()),
             }
+            }
         }
     }
+}
+
+/// Milisegundos de la respuesta de `ping` de Windows, en cualquier idioma: «tiempo=12ms», «time<1ms», «temps=12 ms».
+/// Sin esa cifra no hubo respuesta: «Host de destino inaccesible» también termina sin error.
+pub fn ping_ms(out: &str) -> Option<f64> {
+    out.replace(" ms", "ms").split_whitespace().find_map(|w| {
+        let (_, v) = w.split_once(['=', '<'])?;
+        v.strip_suffix("ms").or_else(|| v.strip_suffix('m'))?.parse().ok()
+    })
 }
 
 /// Logs de una unidad en la terminal, siguiéndolos.

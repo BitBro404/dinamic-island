@@ -1,16 +1,12 @@
 //! Modelos YuNet/SFace de OpenCV Zoo: constantes exactas y descarga verificada.
-//!
-//! `Cargo.toml` no tiene `sha2` todavía. La verificación por defecto usa `sha256sum` por
-//! subprocess; las pruebas inyectan una función de hash. T11 debe fijar el crate `sha2`
-//! y sustituir `sha256sum_hex` por `sha2::Sha256` para evitar depender de coreutils.
+//! El hash lo calcula GLib; las pruebas inyectan otro.
 
 use super::private::{private_dir, write_private};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use gtk::glib;
 
 pub const ME: f64 = 0.363;
 pub const DOUBT: f64 = 0.25;
@@ -61,29 +57,8 @@ impl fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
-/// SHA-256 por subprocess, sin crate nuevo. Devuelve `""` si `sha256sum` no está disponible.
 pub fn sha256sum_hex(data: &[u8]) -> String {
-    let Ok(mut child) = Command::new("sha256sum")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return String::new();
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        if stdin.write_all(data).is_err() {
-            return String::new();
-        }
-    }
-    let Ok(output) = child.wait_with_output() else {
-        return String::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string()
+    glib::compute_checksum_for_data(glib::ChecksumType::Sha256, data).map(String::from).unwrap_or_default()
 }
 
 fn valid(path: &Path, spec: &ModelSpec, sha256: &impl Fn(&[u8]) -> String) -> bool {

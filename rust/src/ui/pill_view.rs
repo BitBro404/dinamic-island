@@ -130,7 +130,11 @@ pub struct BubbleBar {
     badges: Vec<(Image, Label)>,
     click: BubbleClick,
     vertical: Cell<bool>,
+    /// Lo último que se pintó: burbujas, carátula y orientación.
+    shown: RefCell<Option<Shown>>,
 }
+
+type Shown = (Vec<Activity>, Option<Pixbuf>, bool);
 
 impl BubbleBar {
     pub fn new() -> Self {
@@ -146,6 +150,7 @@ impl BubbleBar {
             badges: Vec::new(),
             click,
             vertical: Cell::new(false),
+            shown: RefCell::new(None),
         };
         for i in 0..=BUB_MAX {
             let st = Stack::new();
@@ -219,6 +224,12 @@ impl BubbleBar {
 
     /// Actualiza las burbujas visibles y devuelve cuántas hay (para calcular el tamaño).
     pub fn set_activities(&self, acts: &[Activity], art: Option<&Pixbuf>) -> usize {
+        // se llama cada segundo: buscar los mismos iconos obligaría a repintar la isla
+        let now = (acts.to_vec(), art.cloned(), self.vertical.get());
+        if self.shown.borrow().as_ref() == Some(&now) {
+            return acts.len();
+        }
+        self.shown.replace(Some(now));
         for i in 0..self.slots.len() {
             let st = &self.slots[i];
             if i >= acts.len() {

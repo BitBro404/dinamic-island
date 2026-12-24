@@ -71,7 +71,9 @@ impl Desktop {
     {
         let get = |k: &str| env(k).filter(|v| !v.is_empty());
         let declarada = get("XDG_SESSION_TYPE").unwrap_or_default().to_lowercase();
-        let session = if declarada == "wayland" || declarada == "x11" {
+        let session = if get("OS").as_deref() == Some("Windows_NT") {
+            "windows".into()
+        } else if declarada == "wayland" || declarada == "x11" {
             declarada
         } else if get("WAYLAND_DISPLAY").is_some() {
             "wayland".into()
@@ -130,6 +132,9 @@ impl Desktop {
 
     /// Etiqueta sin el sufijo de wlroots; la usa el instalador para igualar `desktop.label` de Python.
     pub fn plain_label(&self) -> String {
+        if self.session == "windows" {
+            return "Windows".into();
+        }
         let nombre = NAMES
             .iter()
             .find(|(clave, _)| *clave == self.family)

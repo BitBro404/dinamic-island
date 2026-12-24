@@ -1,9 +1,10 @@
 //! Servidores de desarrollo: detección por `ss`, Docker, comandos recordados y señales seguras.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(windows))]
+use std::fs;
+use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const RECENT_MAX: usize = 8;
@@ -154,6 +155,7 @@ pub fn runtime(comm: &str, exe: &str) -> Option<String> {
             .and_then(|n| n.to_str())
             .unwrap_or(""),
     ] {
+        let candidate = candidate.strip_suffix(".exe").unwrap_or(candidate);
         let name = if candidate.starts_with("python")
             && candidate["python".len()..]
                 .bytes()
@@ -221,7 +223,7 @@ pub fn parse_ss<I: ProcInspector>(text: &str, proc: &I) -> BTreeMap<u16, ServerI
             .iter()
             .find(|(key, _)| low.contains(key))
             .map(|(_, name)| *name);
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = super::gitwatch::home();
         let project = if cwd.is_empty() || cwd == home || cwd == format!("{home}/") {
             String::new()
         } else {
@@ -432,7 +434,8 @@ pub fn parse_ports(text: &str) -> Vec<Port> {
         let (comm, pid) = owner(line);
         let e = by.entry(port).or_insert(Port { port, ..Default::default() });
         e.public |= !(host.starts_with("127.") || host == "::1");
-        if e.pid.is_none() && pid.is_some() {
+        // en Windows se sabe el nombre también de los que no son tuyos
+        if e.pid.is_none() && (pid.is_some() || e.comm.is_none()) {
             (e.comm, e.pid) = (comm, pid);
         }
     }
@@ -537,19 +540,19 @@ pub fn stopped(
 
 /// Solo PATH absoluto: en la carpeta del proyecto no debe ejecutarse un `node` plantado allí.
 pub fn clean_path(path: &str) -> String {
+    let sep = if cfg!(windows) { ";" } else { ":" };
     let mut out: Vec<&str> = Vec::new();
-    for d in path.split(':') {
-        if d.starts_with('/') && !out.contains(&d) {
+    for d in path.split(sep) {
+        if Path::new(d).is_absolute() && !out.contains(&d) {
             out.push(d);
         }
     }
-    out.join(":")
+    out.join(sep)
 }
 
 /// Crea el directorio de logs con permisos 0700.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    crate::identity::private::private_dir(path)
 }
 
 /// Nombre de log seguro para un servidor recordado.
@@ -571,13 +574,7 @@ pub fn log_file(name: &str, port: u16, logs: &Path) -> PathBuf {
 
 /// Abre un log en modo añadir con 0600 (puede contener secretos del servidor).
 pub fn private_log(path: &Path) -> io::Result<File> {
-    let f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(f)
+    crate::identity::private::open_private(OpenOptions::new().create(true).append(true), path)
 }
 
 /// Nombre de contenedor de Docker: nunca una opción de la línea de órdenes.
@@ -617,6 +614,12 @@ pub fn dockerd_state(text: &str) -> Option<bool> {
 
 /// Suspender o reanudar Docker. Con el socket: si no, la primera orden `docker` lo despierta.
 /// Como usuario normal, systemctl pide la contraseña con la ventana de polkit del escritorio.
+#[cfg(windows)]
+pub fn dockerd_argv(on: bool) -> [&'static str; 3] {
+    ["docker", "desktop", if on { "start" } else { "stop" }]
+}
+
+#[cfg(not(windows))]
 pub fn dockerd_argv(on: bool) -> [&'static str; 4] {
     ["systemctl", if on { "start" } else { "stop" }, "docker.socket", "docker.service"]
 }
@@ -678,7 +681,10 @@ fn is_launcher(argv: &[String]) -> bool {
             let base = Path::new(a)
                 .file_name()
                 .map_or("", |n| n.to_str().unwrap_or(""));
-            base.trim_end_matches(".js")
+            #[cfg(windows)]
+            let base = base.to_lowercase();
+            base.trim_end_matches(".exe")
+                .trim_end_matches(".js")
                 .trim_end_matches(".cjs")
                 .trim_end_matches(".mjs")
                 .to_string()
@@ -689,6 +695,10 @@ fn is_launcher(argv: &[String]) -> bool {
         .is_some_and(|n| SHELLS.contains(&n.as_str()))
     {
         return argv.iter().skip(1).take(2).any(|a| a == "-c");
+    }
+    if first_two.first().is_some_and(|n| n == "cmd") {
+        // npm en Windows: «cmd.exe /d /s /c vite»
+        return argv.iter().skip(1).take(3).any(|a| a.eq_ignore_ascii_case("/c"));
     }
     first_two.iter().any(|n| LAUNCHERS.contains(&n.as_str()))
         || argv.first().is_some_and(|a| a.ends_with("yarn.cjs"))
@@ -729,10 +739,25 @@ where
     })
 }
 
+/// Puertos a la escucha con el formato de `ss -ltnpH`; `None` si no se pudo leer.
+pub fn listening() -> Option<String> {
+    #[cfg(windows)]
+    return Some(crate::platform::win::process::listeners());
+    #[cfg(not(windows))]
+    crate::services::exec::output("ss", &["-ltnpH"], &[])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 /// `/proc` del equipo: solo procesos propios; del entorno solo se lee PATH.
 pub struct SysProc;
 
+#[cfg(windows)]
+pub use crate::platform::win::process::started;
+
 /// Hora (epoch) de arranque de un proceso.
+#[cfg(not(windows))]
 pub fn started(pid: u32) -> Option<f64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let ticks: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
@@ -743,6 +768,26 @@ pub fn started(pid: u32) -> Option<f64> {
     Some(btime + ticks / 100.0) // shortcut: CLK_TCK = 100 en Linux x86/arm; leerlo con sysconf si cambia
 }
 
+#[cfg(windows)]
+impl ProcInspector for SysProc {
+    fn exe(&self, pid: u32) -> String {
+        crate::platform::win::system::process_name(pid).unwrap_or_default()
+    }
+
+    fn proc_info(&self, pid: u32) -> Option<ProcInfo> {
+        crate::platform::win::process::info(pid)
+    }
+
+    fn launch_spec(&self, pid: u32) -> Option<LaunchSpec> {
+        launch_spec(pid, |p| self.proc_info(p), started)
+    }
+
+    fn started(&self, pid: u32) -> Option<f64> {
+        started(pid)
+    }
+}
+
+#[cfg(not(windows))]
 impl ProcInspector for SysProc {
     fn exe(&self, pid: u32) -> String {
         fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.display().to_string()).unwrap_or_default()
@@ -835,7 +880,6 @@ pub fn recent_of_docker(g: &DockerGroup) -> Recent {
 /// Arranca el comando en su carpeta, en su propia sesión (no muere con la isla); la salida va a un log
 /// privado. → (ok, mensaje).
 pub fn launch(r: &Recent, logs: &Path) -> (bool, String) {
-    use std::os::unix::process::CommandExt;
     let cwd = r.cwd.clone().unwrap_or_default();
     if !Path::new(&cwd).is_dir() {
         return (false, format!("La carpeta ya no existe: {cwd}"));
@@ -845,15 +889,13 @@ pub fn launch(r: &Recent, logs: &Path) -> (bool, String) {
     };
     let path = clean_path(r.path.as_deref().unwrap_or(&std::env::var("PATH").unwrap_or_default()));
     // «./mvnw» o una ruta: la escribió quien lo arrancó; un nombre suelto se busca solo en el PATH limpio
-    let found = if prog.contains('/') {
-        Some(Path::new(&cwd).join(prog))
+    let names = crate::services::exec::file_names(prog);
+    let found = if Path::new(prog).components().count() > 1 {
+        names.iter().map(|n| Path::new(&cwd).join(n)).find(|p| p.is_file())
     } else {
-        path.split(':').map(|d| Path::new(d).join(prog)).find(|p| p.is_file())
+        std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
     };
-    let ok_exe = found
-        .as_ref()
-        .and_then(|f| fs::metadata(f).ok())
-        .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let ok_exe = found.as_deref().is_some_and(crate::platform::chain::ejecutable);
     let (Some(exe), true) = (found, ok_exe) else {
         return (false, format!("No se encuentra «{prog}»"));
     };
@@ -866,15 +908,24 @@ pub fn launch(r: &Recent, logs: &Path) -> (bool, String) {
         Ok(f) => f,
         Err(e) => return (false, format!("No se pudo arrancar: {e}")),
     };
-    let child = std::process::Command::new(exe)
-        .arg0(prog)
+    let mut cmd = std::process::Command::new(exe);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(prog).process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: ni él ni sus hijos abren una consola
+    }
+    let child = cmd
         .args(&r.argv[1..])
         .current_dir(&cwd)
         .env("PATH", &path)
         .stdin(std::process::Stdio::null())
         .stdout(log)
         .stderr(err)
-        .process_group(0)
         .spawn();
     match child {
         Ok(mut c) => {
@@ -886,6 +937,15 @@ pub fn launch(r: &Recent, logs: &Path) -> (bool, String) {
 }
 
 /// SIGTERM al lanzador y al servidor (al grupo si el lanzador lo encabeza), solo si el PID sigue siendo el mismo.
+#[cfg(windows)]
+pub fn terminate(spec: &LaunchSpec) {
+    use crate::platform::win::process::kill_tree;
+    for pid in terminate_pids(spec, started) {
+        kill_tree(pid, if pid == spec.top { spec.top_started } else { spec.pid_started });
+    }
+}
+
+#[cfg(not(windows))]
 pub fn terminate(spec: &LaunchSpec) {
     for pid in terminate_pids(spec, started) {
         let pgid = fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -902,7 +962,10 @@ mod tests {
 
     #[test]
     fn path_y_puertos() {
+        #[cfg(not(windows))]
         assert_eq!(clean_path(".:/usr/bin::bin:/usr/bin"), "/usr/bin");
+        #[cfg(windows)]
+        assert_eq!(clean_path(r".;C:\bin;;bin;\x;C:\bin;D:\y"), r"C:\bin;D:\y");
         assert_eq!(
             host_ports("0.0.0.0:5432-5433->5432-5433/tcp"),
             vec![5432, 5433]
@@ -919,6 +982,7 @@ mod tests {
         assert_eq!(dockerd_state("LoadState=loaded\nActiveState=inactive\n"), Some(false));
         assert_eq!(dockerd_state("LoadState=loaded\nActiveState=active"), Some(true));
         assert_eq!(dockerd_state("LoadState=not-found\nActiveState=inactive"), None);
+        #[cfg(not(windows))]
         assert_eq!(dockerd_argv(false), ["systemctl", "stop", "docker.socket", "docker.service"]);
     }
 

@@ -1,5 +1,6 @@
 //! Capturas y grabación de pantalla (`capture.py`). grim + slurp en compositores wlroots;
 //! Spectacle en KDE (allí no existe el protocolo de captura de wlroots).
+#![cfg_attr(windows, allow(dead_code, unused_imports))] // lo usa la parte de Linux
 
 use crate::platform::chain::Tools;
 use crate::platform::desktop::Desktop;
@@ -60,6 +61,29 @@ fn slurp() -> Option<String> {
 }
 
 /// Toma una captura (bloquea: llamarla en otro hilo). `monitor` = geometría de esa pantalla.
+#[cfg(windows)]
+pub fn take(monitor: Option<String>) -> Result<PathBuf, String> {
+    let Some(geom) = monitor else {
+        snip("ms-screenclip:")?;
+        return Err(String::new()); // Recortes guarda, copia y avisa por su cuenta
+    };
+    let path = folder(gtk::glib::UserDirectory::Pictures, "Imágenes", "Capturas").join(stamp("Captura", "png"));
+    let shot = crate::platform::win::screen::grab(&geom).ok_or("No se pudo capturar")?;
+    shot.savev(&path, "png", &[]).map_err(|_| "No se pudo guardar la captura")?;
+    Ok(path)
+}
+
+/// Abre la herramienta Recortes y espera a que congele la pantalla, sin la isla en medio.
+#[cfg(windows)]
+fn snip(uri: &str) -> Result<(), String> {
+    if !crate::platform::win::open(uri) {
+        return Err("No se pudo abrir la herramienta Recortes".into());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    Ok(())
+}
+
+#[cfg(not(windows))]
 pub fn take(monitor: Option<String>) -> Result<PathBuf, String> {
     let tool = tool().ok_or("No hay herramienta de captura (instala spectacle, o grim y slurp)")?;
     let path = folder(gtk::glib::UserDirectory::Pictures, "Imágenes", "Capturas").join(stamp("Captura", "png"));
@@ -87,12 +111,18 @@ pub fn take(monitor: Option<String>) -> Result<PathBuf, String> {
 
 /// Grabación en marcha.
 pub enum Recording {
-    /// Spectacle graba y se detiene con sus propios controles; guarda en Vídeos y avisa.
+    /// Spectacle o Recortes: graba y se detiene con sus propios controles; guarda en Vídeos y avisa.
     Spectacle,
     Wf(Child, PathBuf),
 }
 
 /// Empieza a grabar (bloquea mientras eliges el área).
+#[cfg(windows)]
+pub fn start_record(_monitor: Option<String>) -> Result<Recording, String> {
+    snip("ms-screenclip:?type=recording").map(|()| Recording::Spectacle)
+}
+
+#[cfg(not(windows))]
 pub fn start_record(monitor: Option<String>) -> Result<Recording, String> {
     match tool().ok_or("No hay herramienta de grabación (instala spectacle, o wf-recorder y slurp)")? {
         Tool::Spectacle => {

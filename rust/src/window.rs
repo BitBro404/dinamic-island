@@ -11,15 +11,18 @@ use crate::panel::ui::Panel;
 use crate::panel::{
     collapse_page, live_ctx, panel_size, read_battery, scroll_delta, stack_request, tap_page, Cmd,
 };
-use crate::platform::audio::step_argv;
 use crate::services::audiowatch::Meter;
-use crate::services::runtime::{run_bg, volume_backend, Runtime};
-use crate::session::{self, LockEffect, LockGuard};
+use crate::services::runtime::{change_volume, Volume, Runtime};
+#[cfg(not(windows))]
+use crate::session;
+use crate::session::{LockEffect, LockGuard};
 use crate::ui::anim::Spring;
 use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, Activity};
 use crate::ui::dock::{
-    dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
+    dock_xy, drop_position, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
 };
+#[cfg(target_os = "linux")]
+use crate::ui::dock::layer_layout;
 use crate::ui::paint::{pad_for_edge, paint, Scene};
 use crate::ui::pill::{pick_pill, PillState};
 use crate::ui::pill_view::{IdleSpec, NoteSpec, PillView};
@@ -31,6 +34,7 @@ use gtk::gio::{self, DBusCallFlags};
 use gtk::glib::{self, ToVariant};
 use gtk::prelude::*;
 use gtk::{gdk, Application, Window, WindowType};
+#[cfg(target_os = "linux")]
 use gtk_layer_shell::LayerShell;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -106,8 +110,10 @@ struct Placement {
 }
 
 impl Placement {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] // el monitor solo lo usa layer-shell
     fn new(win: &Window, monitor: &gdk::Monitor, backend: &'static str) -> Self {
         match backend {
+            #[cfg(target_os = "linux")]
             "layer-shell" => {
                 win.init_layer_shell();
                 win.set_namespace("isla-dinamica");
@@ -136,9 +142,22 @@ impl Placement {
                     bus: None,
                 }
             }
+            "windows" => {
+                win.set_type_hint(gdk::WindowTypeHint::Utility); // fuera de Alt+Tab
+                win.set_keep_above(true);
+                win.set_resizable(false);
+                win.set_accept_focus(false);
+                win.set_focus_on_map(false);
+                win.connect_set_focus(keyboard_on_click);
+                Self {
+                    backend,
+                    layout: None,
+                    bus: None,
+                }
+            }
             "gnome-shell" => {
                 win.set_skip_taskbar_hint(true);
-                let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok();
+                let bus = crate::platform::dbus::bus(gio::BusType::Session);
                 Self {
                     backend,
                     layout: None,
@@ -163,6 +182,7 @@ impl Placement {
 
     // Mismos parámetros que `Placement.apply` del original; agruparlos añadiría una capa sin valor.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] // borde y tamaño: solo layer-shell
     fn apply(
         &mut self,
         win: &Window,
@@ -176,6 +196,7 @@ impl Placement {
         mh: f64,
     ) {
         match self.backend {
+            #[cfg(target_os = "linux")]
             "layer-shell" => {
                 // GTK no encoge una ventana por sí sola: al plegar el panel hay que pedirlo.
                 win.resize(w, h);
@@ -203,7 +224,7 @@ impl Placement {
                 }
                 self.layout = Some(layout);
             }
-            "x11" => {
+            "x11" | "windows" => {
                 let g = monitor.geometry();
                 let (gx, gy) = x11_origin(x, y, (g.x(), g.y()));
                 win.move_(gx, gy);
@@ -238,6 +259,20 @@ impl Placement {
                 gw.focus(0);
             }
         }
+    }
+}
+
+/// Windows: la isla solo toma el teclado cuando se pulsa un campo de texto.
+fn keyboard_on_click(win: &Window, widget: Option<&gtk::Widget>) {
+    let clicked = gtk::current_event().is_some_and(|e| e.event_type() == gdk::EventType::ButtonPress);
+    let typing = clicked && widget.is_some_and(|w| w.is::<gtk::Entry>());
+    if typing == win.accepts_focus() {
+        return;
+    }
+    win.set_accept_focus(typing);
+    #[cfg(windows)]
+    if typing {
+        crate::platform::win::take_keyboard(win);
     }
 }
 
@@ -460,7 +495,7 @@ impl IslandWindow {
             let vista = i.state.borrow().view_name.clone();
             match scroll_delta(&vista, dir) {
                 Some(delta) => {
-                    run_bg(step_argv(volume_backend(), delta));
+                    change_volume(Volume::Step(delta));
                     Stop
                 }
                 None => Proceed,
@@ -738,7 +773,9 @@ impl IslandWindow {
     /// Geometría de su pantalla como «x,y WxH».
     pub fn geom(&self) -> String {
         let g = self.inner.monitor.geometry();
-        format!("{},{} {}x{}", g.x(), g.y(), g.width(), g.height())
+        // Windows captura en píxeles reales
+        let k = if cfg!(windows) { self.inner.monitor.scale_factor() } else { 1 };
+        format!("{},{} {}x{}", g.x() * k, g.y() * k, g.width() * k, g.height() * k)
     }
 
     pub fn show(&self) {
@@ -828,6 +865,8 @@ impl Inner {
         if std::mem::replace(&mut me.state.borrow_mut().animating, true) {
             return;
         }
+        #[cfg(windows)]
+        crate::platform::win::smooth_timers(true);
         let weak = Rc::downgrade(me);
         glib::timeout_add_local(Duration::from_millis(16), move || {
             let Some(i) = weak.upgrade() else {
@@ -848,6 +887,8 @@ impl Inner {
             if siguen {
                 glib::ControlFlow::Continue
             } else {
+                #[cfg(windows)]
+                crate::platform::win::smooth_timers(false);
                 glib::ControlFlow::Break
             }
         });
@@ -1459,6 +1500,10 @@ impl Islands {
                 let mut core = me.core.borrow_mut();
                 match r {
                     Ok(path) => {
+                        #[cfg(windows)]
+                        if let Ok(shot) = gtk::gdk_pixbuf::Pixbuf::from_file(&path) {
+                            gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_image(&shot);
+                        }
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let mut card = Notice::card("camera-photo-symbolic", "Captura", "Guardada y copiada al portapapeles", &name);
                         card.cat = Some("user");
@@ -1498,7 +1543,7 @@ impl Islands {
         }
         let weak = self.me.clone();
         let grim = crate::services::shots::tool() == Some(crate::services::shots::Tool::Grim);
-        if grim && monitor.is_none() {
+        if (grim || cfg!(windows)) && monitor.is_none() {
             self.set_shown(false); // que la isla no tape el área al elegirla
         }
         glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
@@ -1566,6 +1611,26 @@ impl Islands {
         }));
     }
 
+    /// Windows avisa del bloqueo, de lo copiado y de las unidades por el mismo sitio y en orden.
+    #[cfg(windows)]
+    #[allow(deprecated)] // su sustituto pide añadir otra dependencia
+    fn install_session(me: &Rc<RefCell<Self>>) {
+        use crate::platform::win::events::{listen, Event};
+        let (tx, rx) = glib::MainContext::channel(glib::Priority::DEFAULT);
+        listen(move |e| drop(tx.send(e)));
+        let weak = Rc::downgrade(me);
+        rx.attach(None, move |event| {
+            let Some(me) = weak.upgrade() else { return glib::ControlFlow::Break };
+            match event {
+                Event::Locked(on) => me.borrow_mut().set_locked(on),
+                Event::Clip(text) => drop(me.borrow().runtime.borrow_mut().add_clipboard(&text)),
+                Event::Drives => me.borrow().runtime.borrow().scan_drives(false),
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    #[cfg(not(windows))]
     fn install_session(me: &Rc<RefCell<Self>>) {
         let Some(bus) = session::real_bus() else {
             return;
@@ -1624,11 +1689,14 @@ mod tests {
         let win = IslandWindow::new(
             &app,
             &monitor,
-            "toplevel",
+            if cfg!(windows) { "windows" } else { "toplevel" },
             Rc::new(RefCell::new(Dock::default())),
             false,
         );
         assert!(win.inner.view.root.is_visible(), "la píldora no se muestra");
+        if cfg!(windows) {
+            assert!(!win.inner.win.accepts_focus() && !win.inner.win.gets_focus_on_map(), "robaría el teclado");
+        }
 
         // Panel: existe en el Stack y un clic en la píldora compacta lo abre en Inicio.
         assert!(

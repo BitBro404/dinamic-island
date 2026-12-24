@@ -1,5 +1,6 @@
 """FaceDetector: sin OpenCV o sin cámara nunca dice «no hay nadie» (devuelve None)."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,16 @@ class DetectorWithoutModelsTest(unittest.TestCase):
         self.assertFalse(d.available())
         self.assertIn("python3-opencv", d.error)
         self.assertIsNone(d.detect())
+
+
+class WorkerImportsTest(unittest.TestCase):
+    def test_worker_does_not_need_gtk(self):
+        # como lo lanza la isla en Rust: sin el inicio del paquete, que carga GTK
+        pkg = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "isla_dinamica")
+        code = (f"import sys, types; p = types.ModuleType('isla_dinamica'); p.__path__ = [{pkg!r}]; "
+                "sys.modules[p.__name__] = p; from isla_dinamica.services import camera_worker, face_detector; "
+                "assert 'gi' not in sys.modules")
+        subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
 @unittest.skipUnless(HAVE_CV, "OpenCV (python3-opencv + opencv-data) no instalado")

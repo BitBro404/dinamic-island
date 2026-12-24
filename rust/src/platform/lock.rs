@@ -114,6 +114,10 @@ pub fn names() -> Vec<&'static str> {
 
 /// Ejecuta el primer bloqueador disponible. `false` significa «no apagar pantalla».
 pub fn lock(bus: Option<&gio::DBusConnection>, tools: &Tools, desktop: &Desktop) -> bool {
+    #[cfg(windows)]
+    if desktop.family == "windows" {
+        return crate::platform::win::lock();
+    }
     let cadena = methods();
     let Some(method) = pick(&cadena, tools, desktop) else {
         return false;
@@ -145,5 +149,5 @@ pub fn lock(bus: Option<&gio::DBusConnection>, tools: &Tools, desktop: &Desktop)
 
 /// Conexión al bus de sesión; si no hay bus, se intentan los comandos.
 pub fn session_bus() -> Option<gio::DBusConnection> {
-    gio::bus_get_sync(BusType::Session, None::<&gio::Cancellable>).ok()
+    crate::platform::dbus::bus(BusType::Session)
 }

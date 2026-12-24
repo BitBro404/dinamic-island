@@ -81,10 +81,13 @@ pub struct RepoStatus {
 
 /// Ruta con `~` resuelto y absoluta.
 pub fn expand(p: &str) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/") {
-        return PathBuf::from(home()).join(rest);
-    }
-    PathBuf::from(p)
+    let full = match p.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(home()).join(rest),
+        None => PathBuf::from(p),
+    };
+    #[cfg(windows)]
+    let full = PathBuf::from(full.to_string_lossy().replace('/', "\\")); // la misma carpeta, siempre con el mismo texto
+    full
 }
 
 /// Ruta del home acortada como `~`.
@@ -92,15 +95,16 @@ pub fn short(p: &str) -> String {
     let home = home();
     if p == home {
         "~".into()
-    } else if let Some(rest) = p.strip_prefix(&format!("{home}/")) {
+    } else if let Some(rest) = p.strip_prefix(&home).and_then(|r| r.strip_prefix(std::path::MAIN_SEPARATOR)) {
         format!("~/{rest}")
     } else {
         p.to_string()
     }
 }
 
-fn home() -> String {
-    std::env::var("HOME").unwrap_or_default()
+/// Carpeta del usuario.
+pub fn home() -> String {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
 }
 
 /// Repos en `folder` (o el propio folder), sin entrar en dependencias ni en otros repos.
@@ -194,6 +198,8 @@ pub fn auth_env(token: Option<&str>, user: bool) -> Vec<(String, String)> {
     let mut env = vec![
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
         ("GIT_ASKPASS".into(), "true".into()),
+        // el gestor de credenciales de Windows abriría su ventana en una lectura automática
+        ("GCM_INTERACTIVE".into(), if user { "auto" } else { "never" }.into()),
         ("LC_ALL".into(), "C".into()),
         (
             "GIT_SSH_COMMAND".into(),

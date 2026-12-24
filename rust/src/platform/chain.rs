@@ -1,12 +1,11 @@
 //! Motor común de las cadenas de métodos (`Method` / `pick`) y las sondas reales.
 
+use crate::platform::dbus::bus;
 use crate::platform::desktop::Desktop;
 use crate::platform::spec::Act;
 use gtk::gio::{self, BusType, DBusCallFlags};
 use gtk::glib::{self, ToVariant};
 use std::env;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -96,10 +95,14 @@ impl Tools {
     }
 }
 
-fn ejecutable(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| path.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+pub fn ejecutable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 fn which_real(cmd: &str) -> bool {
@@ -113,7 +116,7 @@ fn which_real(cmd: &str) -> bool {
 }
 
 fn bus_has_name(name: &str) -> bool {
-    let Ok(bus) = gio::bus_get_sync(BusType::Session, None::<&gio::Cancellable>) else {
+    let Some(bus) = bus(BusType::Session) else {
         return false;
     };
     let parametros = (name,).to_variant();
@@ -134,13 +137,15 @@ fn bus_has_name(name: &str) -> bool {
 }
 
 fn has_schema_real(schema: &str) -> bool {
+    // en Windows GTK trae algunos esquemas, pero ningún escritorio los usa
+    !cfg!(windows) &&
     gio::SettingsSchemaSource::default()
         .and_then(|s| s.lookup(schema, true))
         .is_some()
 }
 
 fn notif_server_real() -> String {
-    let Ok(bus) = gio::bus_get_sync(BusType::Session, None::<&gio::Cancellable>) else {
+    let Some(bus) = bus(BusType::Session) else {
         return String::new();
     };
     bus.call_sync(

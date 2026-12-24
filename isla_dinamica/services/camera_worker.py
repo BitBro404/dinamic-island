@@ -38,8 +38,9 @@ def _identity(req):
 def handle(req, detector=None, identity=None, thumb=make_thumb):
     """Una captura. `seen` None = sin datos (cámara ocupada, error): la isla nunca bloquea por eso."""
     if detector is None:
-        from .presence import FaceDetector
+        from .face_detector import FaceDetector
         detector = FaceDetector(device=req.get("device", 0))
+        detector.YUNET = req.get("yunet") or detector.YUNET
     frame, faces = detector.capture()
     out = {"seen": None, "faces": [], "label": None, "feature": None, "sample": None, "thumb": None,
            "error": detector.error}

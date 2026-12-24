@@ -1,11 +1,10 @@
 //! Preferencias en `config.json`: mismas claves y validación que la versión anterior.
 
+use crate::identity::private::{private_dir, write_private};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Funciones que vienen apagadas hasta que el usuario las enciende.
@@ -278,22 +277,9 @@ impl Config {
 
     pub fn save(&self, ruta: &Path) -> std::io::Result<()> {
         if let Some(carpeta) = ruta.parent() {
-            fs::create_dir_all(carpeta)?;
-            fs::set_permissions(carpeta, fs::Permissions::from_mode(0o700))?;
+            private_dir(carpeta)?;
         }
-        let nombre = ruta.file_name().unwrap_or_default().to_string_lossy();
-        let tmp = ruta.with_file_name(format!("{nombre}.tmp"));
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(serde_json::to_string_pretty(self).unwrap().as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        fs::rename(&tmp, ruta)
+        write_private(ruta, serde_json::to_string_pretty(self).unwrap().as_bytes())
     }
 }
 

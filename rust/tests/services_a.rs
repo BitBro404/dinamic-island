@@ -337,6 +337,7 @@ fn bateria_y_contraseña_de_wifi() {
 #[test]
 fn recordatorios_se_guardan_con_permisos_estrictos() {
     use isla_dinamica::services::reminders::Store;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("isla-reminders-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -345,11 +346,13 @@ fn recordatorios_se_guardan_con_permisos_estrictos() {
         .add("llamar a Ana en 20 min", None)
         .expect("recordatorio");
     assert_eq!(r.text, "llamar a Ana");
-    let path = dir.join("reminders.json");
+    assert!(dir.join("reminders.json").is_file());
+    #[cfg(unix)]
     assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(dir.join("reminders.json")).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
         0o700
@@ -360,6 +363,7 @@ fn recordatorios_se_guardan_con_permisos_estrictos() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)] // lee /proc y enlaces simbólicos
 #[test]
 fn usuarios_de_camara_y_microfono() {
     use isla_dinamica::services::privacy::{camera_users, mic_users_from_json};

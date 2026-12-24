@@ -5,6 +5,11 @@
 use std::path::Path;
 
 /// Carpetas donde se suelen guardar proyectos: se buscan repos en ellas aunque no las hayas añadido.
+#[cfg(windows)] // no distingue mayúsculas; las dos últimas son de Visual Studio y GitHub Desktop
+pub const AUTO_ROOTS: [&str; 10] = [
+    "~/Projects", "~/Proyectos", "~/src", "~/code", "~/dev", "~/git", "~/repos", "~/workspace", "~/source/repos", "~/Documents/GitHub",
+];
+#[cfg(not(windows))]
 pub const AUTO_ROOTS: [&str; 10] =
     ["~/Projects", "~/projects", "~/Proyectos", "~/proyectos", "~/src", "~/code", "~/dev", "~/git", "~/repos", "~/workspace"];
 

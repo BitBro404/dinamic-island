@@ -2,6 +2,14 @@
 
 use crate::platform::desktop::Desktop;
 
+/// ¿El compositor admite layer-shell? Solo existe en Linux.
+pub fn layer_shell_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return gtk_layer_shell::is_supported();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub fn choose_backend<E>(
     desktop: &Desktop,
     env: E,
@@ -12,6 +20,9 @@ where
     E: Fn(&str) -> Option<String>,
 {
     let get = |k: &str| env(k).filter(|v| !v.is_empty());
+    if desktop.session == "windows" {
+        return "windows";
+    }
     if desktop.x11 || (get("GDK_BACKEND").as_deref() == Some("x11") && get("DISPLAY").is_some()) {
         return "x11";
     }
@@ -46,6 +57,7 @@ where
 
 pub fn backend_label(backend: &str) -> &'static str {
     match backend {
+        "windows" => "Windows",
         "x11" | "relaunch-x11" => "X11",
         "gnome-shell" => "GNOME Shell (extensión)",
         "toplevel" => "ventana normal (sin layer-shell)",

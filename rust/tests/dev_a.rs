@@ -1,10 +1,7 @@
 //! Contratos puros de T8 (GitHub, git, despliegues, servidores, Microsoft y terminal).
 //! Sin red, sin D-Bus, sin GTK y sin escribir fuera de /tmp.
-//!
-//! Los módulos se incluyen por ruta porque el cableo de `lib.rs` lo hace otra tarea.
 
-#[path = "../src/dev/mod.rs"]
-pub mod dev;
+use isla_dinamica::dev;
 
 use dev::deploys::{
     active, deploy_url, item as deploy_item, recent as recent_deploys, stuck, transition, Deploy,
@@ -17,7 +14,7 @@ use dev::github::{
     pr_query, valid_login, InboxItem, Pr,
 };
 use dev::gitwatch::{
-    auth_env, auth_pairs, compare_url, expand, files_msg, find_repos, git_argv, github_slug,
+    auth_env, auth_pairs, compare_url, expand, files_msg, find_repos, git_argv, github_slug, home,
     network_remote, parse_branches, parse_log, parse_merge_msg, parse_stashes, pr_check, short,
     summary, valid_branch, RepoStatus,
 };
@@ -34,6 +31,7 @@ use dev::terminal::{conflict_prompt, resolver_command, resolvers, terminal_argv}
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -553,8 +551,10 @@ fn gitwatch_encuentra_repos_y_resume_rutas() {
         ]
     );
     assert_eq!(find_repos(&root.to_string_lossy(), 0), Vec::<String>::new());
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home();
     assert_eq!(short(&home), "~");
+    assert_eq!(short(&expand("~/x/y").to_string_lossy()), format!("~/x{}y", std::path::MAIN_SEPARATOR));
+    assert_ne!(short(&format!("{home}2")), "~2");
     assert_eq!(expand("~/x"), format!("{home}/x"));
 }
 
@@ -928,6 +928,8 @@ fn servers_recuerda_y_oculta_activos() {
 
 #[test]
 fn servers_path_log_y_seguridad_de_contenedores() {
+    assert_eq!(clean_path(".").len(), 0);
+    #[cfg(unix)]
     assert_eq!(
         clean_path(".:/usr/bin::bin:/opt/x/bin:~/bin"),
         "/usr/bin:/opt/x/bin"
@@ -941,10 +943,12 @@ fn servers_path_log_y_seguridad_de_contenedores() {
     use std::io::Write;
     f.write_all(b"hola\n").unwrap();
     drop(f);
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(&logs).unwrap().permissions().mode() & 0o777,
         0o700
     );
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
@@ -1195,8 +1199,8 @@ fn terminal_argv_y_resolvers() {
         Some(vec![
             "/v/code".into(),
             repo.into(),
-            format!("{repo}/a.txt"),
-            format!("{repo}/b/c.py")
+            std::path::Path::new(repo).join("a.txt").display().to_string(),
+            std::path::Path::new(repo).join("b/c.py").display().to_string()
         ])
     );
 }

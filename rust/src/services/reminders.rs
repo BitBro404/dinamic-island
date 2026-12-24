@@ -1,10 +1,10 @@
 //! Recordatorios en español: el parser de `services/reminders.py`, sin GTK ni disco.
 
 use crate::fmt::hm;
+use crate::identity::private::{private_dir, write_private};
 use gtk::glib::DateTime;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,20 +46,9 @@ impl Store {
 
     pub fn save(&self) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            private_dir(dir)?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
-        serde_json::to_writer(&mut f, &self.items)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        fs::rename(tmp, &self.path)
+        write_private(&self.path, &serde_json::to_vec(&self.items)?)
     }
 
     pub fn add(&mut self, texto: &str, at: Option<f64>) -> Option<Reminder> {

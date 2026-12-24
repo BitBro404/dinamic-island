@@ -394,6 +394,9 @@ impl CoreState {
             let on = config.feature(&name);
             self.feature(&name, on);
         }
+        for name in crate::platform::UNPORTED {
+            self.feature(name, false);
+        }
     }
 
     pub fn feature(&mut self, name: &str, on: bool) {
@@ -602,6 +605,14 @@ impl EventSink for CoreState {
     }
 }
 
+#[cfg(windows)]
+fn launch_uri(url: &str) {
+    if !crate::platform::win::open(url) {
+        eprintln!("No se pudo abrir el enlace");
+    }
+}
+
+#[cfg(not(windows))]
 fn launch_uri(url: &str) {
     let none = None::<&gtk::gio::AppLaunchContext>;
     if let Err(e) = gtk::gio::AppInfo::launch_default_for_uri(url, none) {
