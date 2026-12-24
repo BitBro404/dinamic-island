@@ -1,4 +1,5 @@
 //! Punto de entrada de la isla dinámica: `--doctor` o arranque del runtime GTK.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gtk::prelude::*;
 use isla_dinamica::config::Config;
@@ -7,31 +8,31 @@ use isla_dinamica::install::{autostart_entry, compositor_hint, deps_command, dep
 use isla_dinamica::platform::chain::Tools;
 use isla_dinamica::platform::desktop::Desktop;
 use isla_dinamica::platform::doctor::{all_features, report};
-use isla_dinamica::platform::placement::{backend_label, choose_backend, relaunch_env};
+use isla_dinamica::platform::placement::{backend_label, choose_backend, layer_shell_supported};
+#[cfg(unix)]
+use isla_dinamica::platform::placement::relaunch_env;
 use isla_dinamica::services::runtime::Runtime;
 use isla_dinamica::window::Islands;
 use std::cell::RefCell;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
 use std::rc::Rc;
 
 const SHELL_BUS: &str = "io.github.bitbro404.IslaDinamica.Shell";
 
 fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("isla-dinamica").join("config.json")
+    gtk::glib::user_config_dir().join("isla-dinamica").join("config.json")
 }
 
 /// `exec` una sola vez con XWayland; si falla, se informa y se sigue con el backend elegido.
+#[cfg(unix)]
 fn relanzar(vars: Vec<(String, String)>) {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(_) => return,
     };
+    use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     for (k, v) in vars {
@@ -80,6 +81,8 @@ fn install_cli(args: &[String], desktop: &Desktop) -> bool {
 }
 
 fn main() {
+    #[cfg(windows)]
+    isla_dinamica::platform::win::prepare();
     let desktop = Desktop::real();
     let args: Vec<String> = std::env::args().collect();
 
@@ -90,7 +93,7 @@ fn main() {
     if args.iter().any(|arg| arg == "--doctor") {
         let _ = gtk::init();
         let tools = Tools::real();
-        let layer_shell_ok = gtk_layer_shell::is_supported();
+        let layer_shell_ok = layer_shell_supported();
         let gnome_ext = tools.has_name(SHELL_BUS);
         let backend = choose_backend(
             &desktop,
@@ -105,6 +108,10 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
+    if !isla_dinamica::platform::win::first_instance() {
+        return;
+    }
     if let Err(err) = gtk::init() {
         eprintln!("No se pudo iniciar GTK: {err}");
         std::process::exit(1);
@@ -113,14 +120,17 @@ fn main() {
     let backend = choose_backend(
         &desktop,
         |k| std::env::var(k).ok(),
-        gtk_layer_shell::is_supported(),
+        layer_shell_supported(),
         tools.has_name(SHELL_BUS),
     );
+    #[cfg(unix)]
     if let Some(vars) = relaunch_env(backend, |k| std::env::var(k).ok()) {
         relanzar(vars);
     }
 
-    let app = gtk::Application::new(Some("cl.luis.IslaDinamica"), Default::default());
+    // sin D-Bus, GTK no puede garantizar una sola copia: en Windows ya lo hizo `first_instance`
+    let flags = if cfg!(windows) { gtk::gio::ApplicationFlags::NON_UNIQUE } else { Default::default() };
+    let app = gtk::Application::new(Some("cl.luis.IslaDinamica"), flags);
     let arrancada = Rc::new(RefCell::new(false));
     let señal = arrancada.clone();
     let islas = RefCell::new(None);

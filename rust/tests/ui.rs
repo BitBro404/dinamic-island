@@ -34,7 +34,7 @@ fn constantes_del_original() {
 fn css_transparente_tipos_y_botones() {
     for needle in [
         "window { background: transparent; }",
-        "font-family: \"Inter\", \"Cantarell\", sans-serif;",
+        "font-family: \"Inter\", \"Cantarell\", \"Segoe UI\", sans-serif;",
         ".c-time { font-weight: 600; font-size: 13px;",
         "button.ctrl { min-width: 36px; min-height: 36px;",
         "button.chip.on { background: #0a84ff; }",

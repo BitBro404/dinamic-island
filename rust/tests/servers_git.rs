@@ -20,6 +20,7 @@ fn recordados_ida_y_vuelta_por_la_configuracion() {
     assert_eq!((back.docker, back.cwd), (vec!["db_1".to_string()], None));
 }
 
+#[cfg(unix)] // relanza `true` y mira permisos
 #[test]
 fn relanzar_explica_por_que_no_puede() {
     let logs = std::env::temp_dir().join(format!("isla-logs-{}", std::process::id()));
@@ -38,6 +39,7 @@ fn relanzar_explica_por_que_no_puede() {
     let _ = std::fs::remove_dir_all(&logs);
 }
 
+#[cfg(unix)] // lee /proc
 #[test]
 fn proc_propio_se_lee() {
     let me = std::process::id();

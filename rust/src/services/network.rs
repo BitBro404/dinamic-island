@@ -1,6 +1,7 @@
 //! Red y Bluetooth: argv seguro para Wi-Fi y lecturas puras de nmcli.
 
 use crate::pages::data::WifiNet;
+#[cfg(not(windows))]
 use crate::services::exec::{output, output_stdin};
 /// Red vista desde `nmcli`. `ssid` es genérico para poder usar literales en pruebas.
 pub struct Net<S = String> {
@@ -81,15 +82,21 @@ pub fn connect_error(stderr: &str) -> String {
 /// Redes de `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list`: una por nombre, la más fuerte,
 /// con la conectada primero.
 pub fn parse_scan(out: &str, known: &[String]) -> Vec<WifiNet> {
+    let fields = out.lines().map(nm_split).filter(|f| f.len() >= 4 && !f[1].is_empty());
+    let found = fields.map(|f| WifiNet {
+        ssid: f[1].clone(),
+        signal: f[2].parse().unwrap_or(0),
+        inuse: f[0] == "*",
+        secure: !matches!(f[3].as_str(), "" | "--"),
+        known: known.contains(&f[1]),
+    });
+    rank(found.collect())
+}
+
+/// Una red por nombre, la más fuerte, con la conectada primero.
+pub fn rank(found: Vec<WifiNet>) -> Vec<WifiNet> {
     let mut nets: Vec<WifiNet> = Vec::new();
-    for f in out.lines().map(nm_split).filter(|f| f.len() >= 4 && !f[1].is_empty()) {
-        let net = WifiNet {
-            ssid: f[1].clone(),
-            signal: f[2].parse().unwrap_or(0),
-            inuse: f[0] == "*",
-            secure: !matches!(f[3].as_str(), "" | "--"),
-            known: known.contains(&f[1]),
-        };
+    for net in found {
         match nets.iter_mut().find(|n| n.ssid == net.ssid) {
             Some(old) if net.signal > old.signal || net.inuse => {
                 *old = WifiNet {
@@ -107,7 +114,13 @@ pub fn parse_scan(out: &str, known: &[String]) -> Vec<WifiNet> {
 }
 
 /// Busca redes cercanas. Bloquea varios segundos: llamar desde un hilo.
-pub fn scan() -> Vec<WifiNet> {
+#[cfg(windows)]
+pub fn scan() -> Result<Vec<WifiNet>, String> {
+    crate::platform::win::devices::scan().map(rank)
+}
+
+#[cfg(not(windows))]
+pub fn scan() -> Result<Vec<WifiNet>, String> {
     let run = |args: &[&str]| {
         output("nmcli", args, &[("LC_ALL", "C")])
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -121,10 +134,16 @@ pub fn scan() -> Vec<WifiNet> {
         .collect();
     let fields = "IN-USE,SSID,SIGNAL,SECURITY";
     let list = ["-t", "-f", fields, "device", "wifi", "list", "--rescan", "auto"];
-    parse_scan(&run(&list), &known)
+    Ok(parse_scan(&run(&list), &known))
 }
 
 /// Se conecta a una red. Bloquea: llamar desde un hilo.
+#[cfg(windows)]
+pub fn connect(net: &WifiNet, password: Option<&str>) -> Result<(), String> {
+    crate::platform::win::devices::connect(net, password)
+}
+
+#[cfg(not(windows))]
 pub fn connect(net: &WifiNet, password: Option<&str>) -> Result<(), String> {
     let known: &[String] = if net.known { &[net.ssid.clone()] } else { &[] };
     let target = Net {

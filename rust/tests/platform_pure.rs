@@ -180,3 +180,29 @@ fn volver_a_wayland_respeta_las_banderas_y_elige_el_socket_corto() {
         .collect();
     assert!(wayland_env(&relanzado, &["wayland-0".into()]).is_none());
 }
+
+#[test]
+fn windows_tiene_su_propia_ventana() {
+    use isla_dinamica::platform::desktop::Desktop;
+    use isla_dinamica::platform::placement::{backend_label, choose_backend};
+    let env = |k: &str| (k == "OS").then(|| "Windows_NT".to_string());
+    let d = Desktop::detect(env);
+    assert!(!d.x11 && !d.wayland);
+    assert_eq!(d.label(), "Windows");
+    let backend = choose_backend(&d, env, false, false);
+    assert_eq!((backend, backend_label(backend)), ("windows", "Windows"));
+}
+
+/// Lo que falta por portar no se puede encender ni desde la configuración guardada.
+#[test]
+fn lo_no_portado_queda_apagado() {
+    use isla_dinamica::platform::{ported, UNPORTED};
+    let mut config = isla_dinamica::config::Config::default();
+    for key in UNPORTED.iter().chain(&["weather"]) {
+        config.set_feature(key, true);
+    }
+    let mut core = isla_dinamica::core::CoreState::new();
+    core.load_features(&config);
+    assert!(UNPORTED.iter().all(|k| !ported(k) && !core.is_feature(k)));
+    assert!(ported("weather") && core.is_feature("weather"));
+}

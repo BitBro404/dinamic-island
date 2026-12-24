@@ -1,5 +1,6 @@
 use isla_dinamica::config::{Config, FEATURE_DEFAULTS};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -69,8 +70,8 @@ fn guarda_atomico_con_0600_y_conserva_claves_nuevas() {
     c.extra.insert("clave_nueva".into(), serde_json::json!(42));
     c.save(&ruta).unwrap();
 
-    let modo = fs::metadata(&ruta).unwrap().permissions().mode() & 0o777;
-    assert_eq!(modo, 0o600);
+    #[cfg(unix)]
+    assert_eq!(fs::metadata(&ruta).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!dir.join("config.json.tmp").exists(), "no queda temporal");
     let guardado: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&ruta).unwrap()).unwrap();

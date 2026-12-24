@@ -85,65 +85,76 @@ pub fn poll_step(after: u32, _was_idle: bool, idle_ms: u64) -> bool {
     idle_ms >= after as u64 * 1000
 }
 
-#[repr(C)]
-struct XScreenSaverInfo {
-    window: u64,
-    state: i32,
-    kind: i32,
-    idle: u64,
-    event_mask: u64,
-}
+#[cfg(unix)]
+pub use x11::x11_idle_ms;
 
-type OpenDisplay = unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void;
-type DefaultRoot = unsafe extern "C" fn(*mut std::ffi::c_void) -> u64;
-type QueryInfo = unsafe extern "C" fn(*mut std::ffi::c_void, u64, *mut XScreenSaverInfo) -> i32;
-type CloseDisplay = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
-
-extern "C" {
-    fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
-    fn dlsym(
-        handle: *mut std::ffi::c_void,
-        symbol: *const std::ffi::c_char,
-    ) -> *mut std::ffi::c_void;
-    fn dlclose(handle: *mut std::ffi::c_void) -> i32;
-}
-
-unsafe fn simbolo<T: Copy>(handle: *mut std::ffi::c_void, name: &[u8]) -> Option<T> {
-    let ptr = dlsym(handle, name.as_ptr() as *const std::ffi::c_char);
-    if ptr.is_null() {
-        None
-    } else {
-        Some(std::mem::transmute_copy::<*mut std::ffi::c_void, T>(&ptr))
-    }
-}
-
-/// Milisegundos sin input según libXss, o `None` si no hay pantalla X11 o la biblioteca no está.
-/// Se carga en tiempo de ejecución: many sistemas solo instalan `libXss.so.1`, sin `.so` de desarrollo.
+#[cfg(not(unix))]
 pub fn x11_idle_ms() -> Option<u64> {
-    unsafe {
-        const RTLD_LAZY: i32 = 1;
-        let lib = dlopen(c"libXss.so.1".as_ptr(), RTLD_LAZY);
-        if lib.is_null() {
-            return None;
-        }
-        let open: OpenDisplay = simbolo(lib, b"XOpenDisplay\0")?;
-        let root: DefaultRoot = simbolo(lib, b"XDefaultRootWindow\0")?;
-        let query: QueryInfo = simbolo(lib, b"XScreenSaverQueryInfo\0")?;
-        let close: CloseDisplay = simbolo(lib, b"XCloseDisplay\0")?;
+    None
+}
 
-        let display = open(std::ptr::null());
-        if display.is_null() {
-            dlclose(lib);
-            return None;
-        }
-        let mut info: XScreenSaverInfo = std::mem::zeroed();
-        let ok = query(display, root(display), &mut info);
-        close(display);
-        dlclose(lib);
-        if ok == 0 {
+#[cfg(unix)]
+mod x11 {
+    #[repr(C)]
+    struct XScreenSaverInfo {
+        window: u64,
+        state: i32,
+        kind: i32,
+        idle: u64,
+        event_mask: u64,
+    }
+
+    type OpenDisplay = unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void;
+    type DefaultRoot = unsafe extern "C" fn(*mut std::ffi::c_void) -> u64;
+    type QueryInfo = unsafe extern "C" fn(*mut std::ffi::c_void, u64, *mut XScreenSaverInfo) -> i32;
+    type CloseDisplay = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
+
+    extern "C" {
+        fn dlopen(filename: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+        fn dlsym(
+            handle: *mut std::ffi::c_void,
+            symbol: *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void;
+        fn dlclose(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    unsafe fn simbolo<T: Copy>(handle: *mut std::ffi::c_void, name: &[u8]) -> Option<T> {
+        let ptr = dlsym(handle, name.as_ptr() as *const std::ffi::c_char);
+        if ptr.is_null() {
             None
         } else {
-            Some(info.idle)
+            Some(std::mem::transmute_copy::<*mut std::ffi::c_void, T>(&ptr))
+        }
+    }
+
+    /// Milisegundos sin input según libXss, o `None` si no hay pantalla X11 o la biblioteca no está.
+    /// Se carga en tiempo de ejecución: many sistemas solo instalan `libXss.so.1`, sin `.so` de desarrollo.
+    pub fn x11_idle_ms() -> Option<u64> {
+        unsafe {
+            const RTLD_LAZY: i32 = 1;
+            let lib = dlopen(c"libXss.so.1".as_ptr(), RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            let open: OpenDisplay = simbolo(lib, b"XOpenDisplay\0")?;
+            let root: DefaultRoot = simbolo(lib, b"XDefaultRootWindow\0")?;
+            let query: QueryInfo = simbolo(lib, b"XScreenSaverQueryInfo\0")?;
+            let close: CloseDisplay = simbolo(lib, b"XCloseDisplay\0")?;
+
+            let display = open(std::ptr::null());
+            if display.is_null() {
+                dlclose(lib);
+                return None;
+            }
+            let mut info: XScreenSaverInfo = std::mem::zeroed();
+            let ok = query(display, root(display), &mut info);
+            close(display);
+            dlclose(lib);
+            if ok == 0 {
+                None
+            } else {
+                Some(info.idle)
+            }
         }
     }
 }

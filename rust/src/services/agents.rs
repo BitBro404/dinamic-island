@@ -3,6 +3,8 @@
 //! sus archivos locales; la cuota en vivo va a cada servicio con su propio token y no se guarda nada.
 // shortcut: sin OpenCode (su base es SQLite y no hay dependencia para leerla); añadir si se usa OpenCode.
 
+#![cfg_attr(windows, allow(unused_variables))] // en Windows no hay `/proc`
+
 use gtk::glib::DateTime;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,7 +42,13 @@ pub fn agent_of(argv: &[String]) -> Option<&'static str> {
     if argv.iter().any(|a| a.contains("--type=") || a == "/usage") {
         return None; // auxiliares de Electron y la consulta de cuota de la propia isla
     }
-    let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let base = |p: &str| {
+        let b = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        if cfg!(windows) { b.to_lowercase().trim_end_matches(".exe").to_string() } else { b.to_string() }
+    };
+    if cfg!(windows) && ["\\windowsapps\\claude_", "\\anthropicclaude\\"].iter().any(|d| first.to_lowercase().contains(d)) {
+        return None; // la app de escritorio vive en la bandeja; sus sesiones usan aparte el programa claude
+    }
     let mut exe = base(first.split(" --").next().unwrap_or(first));
     if RUNNERS.contains(&exe.as_str()) {
         // instalado con npm: «node …/bin/codex.js»
@@ -51,46 +59,36 @@ pub fn agent_of(argv: &[String]) -> Option<&'static str> {
     AGENTS.iter().find(|a| a.3.contains(&exe.as_str())).map(|a| a.0)
 }
 
-/// Agentes en marcha del usuario, en el orden de `AGENTS`.
-pub fn running(proc: &Path, uid: u32) -> Vec<&'static str> {
-    use std::os::unix::fs::MetadataExt;
-    let mut found = HashSet::new();
+/// (pid, orden) de los procesos del usuario.
+#[cfg(windows)]
+fn processes(_proc: &Path, _uid: u32) -> Vec<(u32, Vec<String>)> {
+    crate::platform::win::process::command_lines(|name| RUNNERS.contains(&name) || AGENTS.iter().any(|a| a.3.contains(&name)))
+}
+
+/// (pid, orden) de los procesos del usuario.
+#[cfg(not(windows))]
+fn processes(proc: &Path, uid: u32) -> Vec<(u32, Vec<String>)> {
+    let mut out = Vec::new();
     for e in fs::read_dir(proc).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        if e.metadata().map(|m| m.uid()).ok() != Some(uid) {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if crate::platform::owner(&e.path()) != Some(uid) {
             continue;
         }
         let Ok(raw) = fs::read(e.path().join("cmdline")) else { continue };
-        let argv: Vec<String> = String::from_utf8_lossy(&raw)
-            .trim_end_matches('\0')
-            .split('\0')
-            .map(String::from)
-            .collect();
-        if let Some(k) = agent_of(&argv) {
-            found.insert(k);
-        }
+        out.push((pid, String::from_utf8_lossy(&raw).trim_end_matches('\0').split('\0').map(String::from).collect()));
     }
+    out
+}
+
+/// Agentes en marcha del usuario, en el orden de `AGENTS`.
+pub fn running(proc: &Path, uid: u32) -> Vec<&'static str> {
+    let found: HashSet<_> = processes(proc, uid).iter().filter_map(|(_, argv)| agent_of(argv)).collect();
     AGENTS.iter().map(|a| a.0).filter(|k| found.contains(k)).collect()
 }
 
 /// PID de los procesos de un agente del usuario.
 pub fn pids_of(proc: &Path, uid: u32, key: &str) -> Vec<u32> {
-    use std::os::unix::fs::MetadataExt;
-    let mut out = Vec::new();
-    for e in fs::read_dir(proc).into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-        if e.metadata().map(|m| m.uid()).ok() != Some(uid) {
-            continue;
-        }
-        let Ok(raw) = fs::read(e.path().join("cmdline")) else { continue };
-        let argv: Vec<String> = String::from_utf8_lossy(&raw).trim_end_matches('\0').split('\0').map(String::from).collect();
-        if agent_of(&argv) == Some(key) {
-            out.push(pid);
-        }
-    }
+    let mut out: Vec<u32> = processes(proc, uid).into_iter().filter(|(_, argv)| agent_of(argv) == Some(key)).map(|(pid, _)| pid).collect();
     out.sort_unstable();
     out
 }
@@ -675,12 +673,18 @@ fn renew_claude(home: &Path) -> bool {
     let exe = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .chain([home.join(".local/bin")])
         .chain(fs::read_dir(home.join(".nvm/versions/node")).into_iter().flatten().flatten().map(|e| e.path().join("bin")))
-        .map(|d| d.join("claude"))
+        .flat_map(|d| crate::services::exec::file_names("claude").into_iter().map(move |n| d.join(n)))
         .find(|p| p.is_file());
     let Some(exe) = exe else { return false };
-    std::process::Command::new(exe)
-        .args(["-p", "/usage"])
+    let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.args(["-p", "/usage"])
         .current_dir(home)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -740,6 +744,29 @@ fn live_openrouter(home: &Path, now: f64) -> Vec<Limit> {
         .unwrap_or_default()
 }
 
+/// Dónde guarda su cuota la app de escritorio. Instalada desde la Store, Windows le da carpetas propias.
+#[cfg(windows)]
+fn desktop_quota(_home: &Path) -> Vec<PathBuf> {
+    let dir = |var: &str| std::env::var_os(var).map(PathBuf::from).unwrap_or_default();
+    let subdirs = |p: PathBuf, prefix: &str| -> Vec<PathBuf> {
+        let named = |e: &fs::DirEntry| e.file_name().to_string_lossy().to_lowercase().starts_with(prefix);
+        fs::read_dir(p).into_iter().flatten().flatten().filter(named).map(|e| e.path()).collect()
+    };
+    let local = dir("LOCALAPPDATA");
+    let mut dirs = vec![dir("APPDATA").join("Claude")];
+    dirs.extend(subdirs(local.join("Claude-Data"), "claude_"));
+    for p in subdirs(local.join("Packages"), "claude_") {
+        dirs.push(p.join(r"LocalCache\Roaming\Claude"));
+        dirs.extend(subdirs(p.join(r"LocalCache\Local\Claude-Data"), "claude_"));
+    }
+    dirs.into_iter().map(|d| d.join("plan-usage-history.json")).collect()
+}
+
+#[cfg(not(windows))]
+fn desktop_quota(home: &Path) -> Vec<PathBuf> {
+    vec![home.join(".config/Claude/plan-usage-history.json")]
+}
+
 /// Estado del lector: vive en otro hilo mientras lee.
 pub struct Agents {
     home: PathBuf,
@@ -773,9 +800,11 @@ impl Agents {
         }
         let (mut cached, mut as_of) = claude_cached(&self.home.join(".claude.json"));
         // la app de escritorio no deja su sesión a la CLI, pero sí guarda la cuota
-        let desktop = claude_desktop(&self.home.join(".config/Claude/plan-usage-history.json"), now);
-        if desktop.1 > as_of && !desktop.0.is_empty() {
-            (cached, as_of) = desktop;
+        for path in desktop_quota(&self.home) {
+            let desktop = claude_desktop(&path, now);
+            if desktop.1 > as_of && !desktop.0.is_empty() {
+                (cached, as_of) = desktop;
+            }
         }
         let (claude_limits, claude_as_of) = match &self.live[0] {
             l if l.is_empty() => (cached, as_of),
@@ -819,7 +848,11 @@ pub fn claude_sessions(root: &Path, proc: &Path) -> Vec<(String, &'static str, S
         let d = load(&p);
         let Some(pid) = d.get("pid").and_then(Value::as_u64) else { continue };
         let Some(state) = d.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
-        if !proc.join(pid.to_string()).exists() {
+        #[cfg(windows)]
+        let alive = crate::platform::win::process::started(pid as u32).is_some();
+        #[cfg(not(windows))]
+        let alive = proc.join(pid.to_string()).exists();
+        if !alive {
             continue;
         }
         let cwd = d.get("cwd").and_then(Value::as_str).unwrap_or("");
@@ -827,7 +860,7 @@ pub fn claude_sessions(root: &Path, proc: &Path) -> Vec<(String, &'static str, S
             .get("name")
             .and_then(Value::as_str)
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| cwd.rsplit('/').next().unwrap_or(""));
+            .unwrap_or_else(|| cwd.rsplit(['/', '\\']).next().unwrap_or(""));
         out.push((format!("claude-{pid}"), "claude", state.into(), name.into(), Some(pid as u32)));
     }
     out

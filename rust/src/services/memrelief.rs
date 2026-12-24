@@ -47,8 +47,7 @@ pub fn meminfo() -> Option<Mem> {
 }
 
 pub fn apps_dir() -> PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let uid = fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1000);
+    let uid = crate::platform::owner("/proc/self".as_ref()).unwrap_or(1000);
     PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"))
 }
 

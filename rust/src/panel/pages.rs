@@ -7,6 +7,7 @@ use crate::pages::states::*;
 use crate::pages::{tool_visible, Page, FEATURES, TOOLS};
 use crate::panel::ui::{plain, OnCmd};
 use crate::panel::Cmd;
+use crate::platform::ported;
 use crate::ui::draw::Spark;
 use crate::ui::paint::paint_body;
 use crate::ui::skins::{notch_path, skin_for};
@@ -984,6 +985,7 @@ impl MoreView {
         grid.set_row_spacing(5);
         let tools = TOOLS
             .iter()
+            .filter(|t| t.page != "clip" || ported("clipboard"))
             .map(|t| {
                 let b = act_button(t.icon, t.text, t.tip, cmd, Cmd::Go(t.page));
                 b.show_all();
@@ -999,7 +1001,7 @@ impl MoreView {
         body.pack_start(&head, false, false, 0);
         let switches = FEATURES
             .iter()
-            .filter(|f| READY.contains(&f.key))
+            .filter(|f| READY.contains(&f.key) && ported(f.key))
             .map(|f| {
                 let line = gtk::Box::new(Orientation::Horizontal, 10);
                 let txt = vbox(0);
@@ -2752,6 +2754,7 @@ impl View for ServersView {
                 for p in ports {
                     let who = match (&p.comm, p.pid) {
                         (Some(c), Some(pid)) => format!("{c} · pid {pid}"),
+                        (Some(c), None) => format!("{c} · del sistema"),
                         _ => "otro usuario o el sistema".into(),
                     };
                     let sub = format!("{who} · {}", if p.public { "abierto a la red" } else { "solo este equipo" });
@@ -2759,7 +2762,8 @@ impl View for ServersView {
                     let url = format!("http://localhost:{}", p.port);
                     extra.pack_start(&icon_button("web-browser-symbolic", "Abrir en el navegador", v.0, Cmd::OpenWeb(url)), false, false, 0);
                     if p.pid.is_some() {
-                        let ask = format!("Vuelve a pulsar ■ para cerrar el programa del puerto {}", p.port);
+                        let how = if cfg!(windows) { " (se corta sin guardar)" } else { "" };
+                        let ask = format!("Vuelve a pulsar ■ para cerrar el programa del puerto {}{how}", p.port);
                         let b = confirm_button("process-stop-symbolic", "Cerrar el programa (pide confirmación)", format!("kill:{}", p.port), ask, v, Cmd::PortKill(p.port));
                         extra.pack_start(&b, false, false, 0);
                     }
@@ -2775,7 +2779,7 @@ impl View for ServersView {
                 let line = big_line();
                 if *on {
                     let n: usize = docker.iter().map(|g| g.containers.len()).sum();
-                    info(&det, &format!("Suspenderlo detiene sus {n} contenedores y libera su memoria. Pide tu contraseña."));
+                    info(&det, &format!("Suspenderlo detiene sus {n} contenedores y libera su memoria.{}", if cfg!(windows) { "" } else { " Pide tu contraseña." }));
                     let ask = "Vuelve a pulsar para suspender Docker y sus contenedores".to_string();
                     line.pack_start(&big("media-playback-pause-symbolic", "Suspender", Some(("dockerd".into(), ask)), v, Cmd::Dockerd(false)), false, false, 0);
                 } else {
@@ -3166,7 +3170,7 @@ impl View for MsView {
         self.list.fill((rows, h24), |(rows, h24), add| {
             for (kind, title, none) in [
                 ("teams", "TEAMS", "Sin mensajes. Aparecen aquí cuando Teams (abierto) te envía una notificación."),
-                ("outlook", "CORREO · OUTLOOK", "Sin correos. Aparecen aquí cuando Outlook web (abierto en Chrome) avisa de un correo nuevo."),
+                ("outlook", "CORREO · OUTLOOK", if cfg!(windows) { "Sin correos. Aparecen aquí cuando Outlook avisa de un correo nuevo." } else { "Sin correos. Aparecen aquí cuando Outlook web (abierto en Chrome) avisa de un correo nuevo." }),
             ] {
                 let items: Vec<_> = rows.iter().filter(|n| n.ms.as_deref() == Some(kind)).take(8).collect();
                 let head = label(&format!("{title} · {}", items.len()), Some("section"));
@@ -3236,7 +3240,12 @@ impl View for PresenceView {
             if !*on {
                 sub = "Apagada: enciéndela en Más → Presencia (cámara)".into();
             } else if p.state == pr::STATE_NO_CV {
-                sub = "Falta OpenCV: sudo apt install python3-opencv opencv-data".into();
+                sub = if cfg!(windows) {
+                    "Falta OpenCV: copia la orden y pégala en PowerShell"
+                } else {
+                    "Falta OpenCV: sudo apt install python3-opencv opencv-data"
+                }
+                .into();
             } else if let Some(e) = &p.error {
                 sub = e.clone();
             } else if p.state == pr::STATE_PAUSED && conf.paused_until > now {
@@ -3244,6 +3253,10 @@ impl View for PresenceView {
             }
             let title = if *on { pr::presence_label(p.state) } else { "Apagada" };
             add(row("camera-web-symbolic", title, &sub, accent, None, None).upcast_ref());
+            if cfg!(windows) && *on && p.state == pr::STATE_NO_CV {
+                let copy = Cmd::Copy(crate::services::presence_rt::INSTALL_WINDOWS.into());
+                add(cmd_button("chip", "Copiar orden", &cmd, copy).upcast_ref());
+            }
             if let Some((w, h, rgb)) = &p.thumb {
                 let pix = gtk::gdk_pixbuf::Pixbuf::from_bytes(&gtk::glib::Bytes::from(rgb), gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, *w, *h, w * 3);
                 let img = gtk::Image::from_pixbuf(Some(&pix));
@@ -3367,7 +3380,9 @@ impl NotifsView {
         frame.add(&scroller(&list.area, 330));
         let foot = gtk::Box::new(Orientation::Horizontal, 6);
         foot.set_halign(gtk::Align::End);
-        foot.pack_start(&cmd_button("chip", "No molestar", cmd, Cmd::Quick("dnd")), false, false, 0);
+        // Windows no deja cambiarlo desde fuera: se abre su página
+        let dnd = if cfg!(windows) { Cmd::Settings("notifications") } else { Cmd::Quick("dnd") };
+        foot.pack_start(&cmd_button("chip", "No molestar", cmd, dnd), false, false, 0);
         frame.add(&foot);
         Self { frame, cmd: cmd.clone(), list }
     }
@@ -3399,6 +3414,10 @@ impl View for NotifsView {
                 add(w.upcast_ref());
             }
             if rows.is_empty() {
+                #[cfg(windows)]
+                if crate::platform::win::notify::denied() {
+                    return add(&empty("Windows no deja leer los avisos. Permítelo en Configuración → Privacidad y seguridad → Notificaciones"));
+                }
                 add(&empty("No hay notificaciones"));
             }
         });

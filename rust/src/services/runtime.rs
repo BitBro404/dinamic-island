@@ -2,11 +2,13 @@
 //!
 //! Ningún sondeo bloquea el main context: el trabajo de red vuelve con `idle_add_local_once`.
 //! El `CoreState` solo recibe instantáneas inmutables; la UI no conoce estos hilos.
+#![cfg_attr(windows, allow(unused_imports))] // los usa la parte de Linux
 
 use crate::config::Config;
 use crate::core::{ArtState, AudioSnapshot, CoreState, PomoSnapshot, PrivacySnapshot, WeatherNow};
 use crate::events::{EventRouter, EventSink, Notice, Soon};
 use crate::fmt::fecha_actual;
+use crate::identity::private::{private_dir, write_private};
 use crate::pages::data::{BtDevice, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
 use crate::services::weather;
 use crate::services::agents;
@@ -23,10 +25,11 @@ use crate::pages::format::{download_action, OpenAction};
 use crate::pages::states::PowerAction;
 use crate::panel::Cmd;
 use crate::platform::apps::{monitor_command, settings_command};
-use crate::platform::audio::{mute_argv, set_argv};
+use crate::platform::audio::{mute_argv, set_argv, step_argv};
 use crate::platform::chain::Tools;
+use crate::platform::dbus::bus;
 use crate::platform::desktop::Desktop;
-use crate::platform::{lock, session_actions};
+use crate::platform::{lock, ported, session_actions};
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
 use crate::services::exec;
@@ -45,7 +48,7 @@ use gtk::glib;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -169,6 +172,32 @@ pub fn forecast_soon(data: &Value) -> Option<Soon> {
     None
 }
 
+/// Cambio de volumen pedido por el usuario.
+pub enum Volume {
+    /// Hacia arriba o hacia abajo.
+    Step(i32),
+    Set(f64),
+    Mute,
+}
+
+pub fn change_volume(op: Volume) {
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use crate::platform::win::audio;
+        match op {
+            Volume::Step(d) => audio::step(0.05 * f64::from(d.signum())),
+            Volume::Set(v) => audio::set_volume(v),
+            Volume::Mute => audio::toggle_mute(),
+        }
+    });
+    #[cfg(not(windows))]
+    run_bg(match op {
+        Volume::Step(d) => step_argv(volume_backend(), d),
+        Volume::Set(v) => set_argv(volume_backend(), v),
+        Volume::Mute => mute_argv(volume_backend()),
+    });
+}
+
 pub fn command_exists(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
@@ -222,6 +251,57 @@ fn downloads_dir() -> PathBuf {
         .unwrap_or_else(|| glib::home_dir().join("Downloads"))
 }
 
+/// Interfaz de salida y sus bytes (recibidos, enviados).
+#[cfg(windows)]
+fn net_counters() -> (String, Option<(u64, u64)>) {
+    crate::platform::win::system::net_counters().map(|(i, rx, tx)| (i, Some((rx, tx)))).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn net_counters() -> (String, Option<(u64, u64)>) {
+    let iface = std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .and_then(|s| default_iface(&s))
+        .unwrap_or_default();
+    let base = Path::new("/sys/class/net").join(&iface).join("statistics");
+    let bytes = |name: &str| std::fs::read_to_string(base.join(name)).ok()?.trim().parse::<u64>().ok();
+    let read = bytes("rx_bytes").zip(bytes("tx_bytes"));
+    (iface, read)
+}
+
+/// (VPN activas, hay Internet, IP local). Bloquea: `nmcli` e `ip` tardan.
+#[cfg(windows)]
+fn net_status(_dev: &str) -> (Vec<String>, Option<bool>, String) {
+    crate::platform::win::system::net_status()
+}
+
+#[cfg(not(windows))]
+fn net_status(dev: &str) -> (Vec<String>, Option<bool>, String) {
+    let run = |program: &str, args: &[&str]| {
+        exec::output(program, args, &[("LC_ALL", "C")])
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let vpns = run("nmcli", &["-t", "-f", "TYPE,NAME", "con", "show", "--active"]);
+    let online = run("nmcli", &["networking", "connectivity"]);
+    let ip = match dev {
+        "" => String::new(),
+        dev => local_ip(&run("ip", &["-4", "-o", "addr", "show", "dev", dev])),
+    };
+    (parse_active(&vpns), online_state(&online), ip)
+}
+
+#[cfg(windows)]
+fn read_disks() -> Option<Vec<ops::Disk>> {
+    Some(crate::platform::win::system::disks())
+}
+
+#[cfg(not(windows))]
+fn read_disks() -> Option<Vec<ops::Disk>> {
+    let o = exec::output("df", &["-P", "-k"], &[("LANG", "C")]).ok()?;
+    Some(ops::parse_df(&String::from_utf8_lossy(&o.stdout)))
+}
+
 /// Añade una muestra a la serie de una gráfica y olvida las viejas.
 fn push(series: &mut Vec<f64>, v: f64) {
     series.push(v);
@@ -231,9 +311,8 @@ fn push(series: &mut Vec<f64>, v: f64) {
 
 /// Abre un programa del escritorio y lo deja aparte de la isla.
 fn launch(argv: &[String]) -> bool {
-    let child = Command::new(&argv[0])
+    let child = exec::command(&argv[0])
         .args(&argv[1..])
-        .env("PATH", exec::SAFE_PATH)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -244,10 +323,13 @@ fn launch(argv: &[String]) -> bool {
 }
 
 fn tz_city() -> String {
-    std::fs::read_link("/etc/localtime")
+    #[cfg(windows)]
+    let zone = crate::platform::win::time_zone().map(|z| z.rsplit('/').next().unwrap_or_default().replace('_', " "));
+    #[cfg(not(windows))]
+    let zone = std::fs::read_link("/etc/localtime")
         .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "Bogotá".into())
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string()));
+    zone.unwrap_or_else(|| "Bogotá".into())
 }
 
 #[derive(Default)]
@@ -302,9 +384,12 @@ pub struct Runtime {
     downloads: PathBuf,
     dl_at: f64,
     dl_monitor: Option<gio::FileMonitor>,
+    #[cfg(not(windows))]
     volumes: gio::VolumeMonitor,
     /// Señales de Bluetooth: cambios hechos fuera de la isla.
+    #[cfg(not(windows))]
     bluez: Option<(gio::DBusConnection, gio::SignalSubscriptionId)>,
+    #[cfg(not(windows))]
     bt_pending: bool,
     wifi_scanning: bool,
     /// Último volumen conocido; `None` hasta la primera lectura.
@@ -323,6 +408,7 @@ pub struct Runtime {
     agents_busy: bool,
     long_watch: Option<gio::FileMonitor>,
     /// Conexión propia en modo monitor (ya no sirve para otra cosa).
+    #[cfg_attr(windows, allow(dead_code))]
     notify_conn: Option<gio::DBusConnection>,
     presence: PresenceLink,
     presence_conf: crate::config::Presence,
@@ -380,13 +466,16 @@ impl Runtime {
             downloads: downloads_dir(),
             dl_at: 0.0,
             dl_monitor: None,
+            #[cfg(not(windows))]
             volumes: gio::VolumeMonitor::get(),
+            #[cfg(not(windows))]
             bluez: None,
+            #[cfg(not(windows))]
             bt_pending: false,
             wifi_scanning: false,
             volume: None,
             volume_next: None,
-            bus: gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok(),
+            bus: bus(gio::BusType::Session),
             last_player: None,
             media_busy: false,
             art_loading: None,
@@ -471,6 +560,7 @@ impl Runtime {
         });
         p.every_ms(intervals::CLIPBOARD);
         me.borrow_mut().pollers.push(p);
+        #[cfg(not(windows))]
         Self::watch_clipboard(me);
 
         for (ms, f) in [
@@ -502,8 +592,12 @@ impl Runtime {
         me.borrow_mut().refresh_github();
         let on = me.borrow().core.borrow().is_feature("long_cmd");
         me.borrow_mut().long_active(on);
-        me.borrow_mut().presence_start();
-        Self::notify_start(me);
+        if ported("presence") {
+            me.borrow_mut().presence_start();
+        }
+        if ported("notifs") {
+            Self::notify_start(me);
+        }
         me.borrow_mut().check_agents();
         me.borrow_mut().refresh_agents(false);
 
@@ -661,13 +755,23 @@ impl Runtime {
         core.set_pomo(left, self.pomo.running);
     }
 
-    /// Activa la ventana del agente: primero el que espera, si no cualquiera en marcha (solo KDE).
+    /// Activa la ventana del agente: primero el que espera, si no cualquiera en marcha (KDE y Windows).
     fn agent_focus(&mut self, key: &str) {
         let mut pids: Vec<u32> = self.wait.waiting.iter().filter(|w| w.agent == key).filter_map(|w| w.pid).collect();
         pids.extend(agents::pids_of(Path::new("/proc"), my_uid(), key));
         if pids.is_empty() {
             return self.aviso(3.0, "dialog-information-symbolic", "Ese agente ya no está en marcha", None);
         }
+        #[cfg(windows)]
+        if !pids.iter().any(|p| crate::platform::win::process::focus(&crate::platform::win::process::ancestors(*p))) {
+            self.aviso(3.0, "dialog-information-symbolic", "No encontré la ventana de ese agente", None);
+        }
+        #[cfg(not(windows))]
+        self.agent_focus_kde(pids);
+    }
+
+    #[cfg(not(windows))]
+    fn agent_focus_kde(&mut self, pids: Vec<u32>) {
         if !std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().contains("KDE") {
             return self.aviso(3.0, "dialog-information-symbolic", "Traer la ventana al frente solo funciona en KDE", None);
         }
@@ -740,13 +844,7 @@ impl Runtime {
             return;
         }
         let now = epoch();
-        let iface = std::fs::read_to_string("/proc/net/route")
-            .ok()
-            .and_then(|s| default_iface(&s))
-            .unwrap_or_default();
-        let base = Path::new("/sys/class/net").join(&iface).join("statistics");
-        let bytes = |name: &str| std::fs::read_to_string(base.join(name)).ok()?.trim().parse::<u64>().ok();
-        let read = bytes("rx_bytes").zip(bytes("tx_bytes"));
+        let (iface, read) = net_counters();
         let (down, up) = match (&self.net_prev, read) {
             (Some((t, orx, otx, old)), Some((rx, tx))) if *old == iface => {
                 sample_rates((*t, *orx, *otx), (now, rx, tx))
@@ -771,7 +869,7 @@ impl Runtime {
         }
     }
 
-    /// Internet, VPN e IP: `nmcli` e `ip` tardan, así que van en un hilo.
+    /// Internet, VPN e IP, en un hilo.
     fn refresh_status(&mut self) {
         if !self.core.borrow().is_feature("netmon") {
             return;
@@ -780,21 +878,7 @@ impl Runtime {
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
             let dev = iface.clone();
-            let read = gio::spawn_blocking(move || {
-                let run = |program: &str, args: &[&str]| {
-                    exec::output(program, args, &[("LC_ALL", "C")])
-                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                        .unwrap_or_default()
-                };
-                let vpns = run("nmcli", &["-t", "-f", "TYPE,NAME", "con", "show", "--active"]);
-                let online = run("nmcli", &["networking", "connectivity"]);
-                let ip = match dev.as_str() {
-                    "" => String::new(),
-                    dev => local_ip(&run("ip", &["-4", "-o", "addr", "show", "dev", dev])),
-                };
-                (parse_active(&vpns), online_state(&online), ip)
-            })
-            .await;
+            let read = gio::spawn_blocking(move || net_status(&dev)).await;
             let (Some(rt), Ok((vpns, online, ip))) = (weak.upgrade(), read) else { return };
             rt.borrow_mut().publish_status(&iface, vpns, online, ip);
         });
@@ -870,6 +954,9 @@ impl Runtime {
     }
 
     fn sample_privacy(&mut self) {
+        #[cfg(windows)]
+        let cam = crate::platform::win::system::camera_users();
+        #[cfg(not(windows))]
         let cam = camera_users(Path::new("/proc"), std::process::id());
         let mic = self.core.borrow().meter.live().mic.clone();
         let call = cam.iter().any(|c| mic.contains(c));
@@ -944,6 +1031,57 @@ impl Runtime {
         }
     }
 
+    #[cfg(windows)]
+    fn watch_drives(me: &Rc<RefCell<Self>>) {
+        me.borrow().scan_drives(true);
+    }
+
+    /// Lee las unidades extraíbles y avisa de las nuevas, salvo en la primera lectura.
+    #[cfg(windows)]
+    pub fn scan_drives(&self, first: bool) {
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let (Ok(list), Some(rt)) = (gio::spawn_blocking(drives::list).await, weak.upgrade()) else { return };
+            let rt = rt.borrow();
+            let mut core = rt.core.borrow_mut();
+            let old = std::mem::replace(&mut core.services.drives, list.clone());
+            for d in list.iter().filter(|d| !first && old.iter().all(|o| o.id != d.id)) {
+                EventRouter::new(&mut *core).drive("usb", &d.name, &d.id);
+            }
+            if old != list {
+                core.changed("usb");
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    fn open_drive(&self, id: &str) {
+        self.core.borrow_mut().open_uri(id);
+    }
+
+    #[cfg(windows)]
+    fn eject_drive(&self, id: &str) {
+        let name = self.core.borrow().services.drives.iter().find(|d| d.id == id).map(|d| d.name.clone());
+        let (Some(name), id, weak) = (name, id.to_string(), self.weak()) else { return };
+        glib::MainContext::default().spawn_local(async move {
+            let ok = gio::spawn_blocking(move || crate::platform::win::system::eject(&id)).await;
+            let Some(rt) = weak.upgrade() else { return };
+            let rt = rt.borrow();
+            Self::ejected(&mut rt.core.borrow_mut(), &name, matches!(ok, Ok(true)));
+            rt.scan_drives(false);
+        });
+    }
+
+    fn ejected(core: &mut CoreState, name: &str, ok: bool) {
+        let mut events = EventRouter::new(core);
+        if ok {
+            events.drive("ejected", name, "");
+        } else {
+            events.drive("eject-failed", &format!("{name} está en uso: cierra sus archivos"), "");
+        }
+    }
+
+    #[cfg(not(windows))]
     fn watch_drives(me: &Rc<RefCell<Self>>) {
         let vm = me.borrow().volumes.clone();
         let update = {
@@ -971,6 +1109,7 @@ impl Runtime {
         vm.connect_mount_removed(move |_, _| update());
     }
 
+    #[cfg(not(windows))]
     fn publish_drives(&self) {
         let list = drives::list(&self.volumes);
         let mut core = self.core.borrow_mut();
@@ -981,6 +1120,7 @@ impl Runtime {
     }
 
     /// Abre un medio extraíble; si hace falta, antes lo monta.
+    #[cfg(not(windows))]
     fn open_drive(&self, id: &str) {
         let Some(v) = drives::volumes(&self.volumes).into_iter().find(|v| drives::id(v) == id) else {
             return;
@@ -1001,6 +1141,7 @@ impl Runtime {
         });
     }
 
+    #[cfg(not(windows))]
     fn eject_drive(&self, id: &str) {
         let Some(v) = drives::volumes(&self.volumes).into_iter().find(|v| drives::id(v) == id) else {
             return;
@@ -1009,12 +1150,7 @@ impl Runtime {
         let done = move |r: Result<(), glib::Error>| {
             let Some(rt) = weak.upgrade() else { return };
             let rt = rt.borrow();
-            let mut core = rt.core.borrow_mut();
-            let mut events = EventRouter::new(&mut *core);
-            match r {
-                Ok(()) => events.drive("ejected", &name, ""),
-                Err(_) => events.drive("eject-failed", &format!("{name} está en uso: cierra sus archivos"), ""),
-            }
+            Self::ejected(&mut rt.core.borrow_mut(), &name, r.is_ok());
         };
         let (ask, none) = (None::<&gio::MountOperation>, None::<&gio::Cancellable>);
         let flags = gio::MountUnmountFlags::NONE;
@@ -1026,9 +1162,23 @@ impl Runtime {
         }
     }
 
-    /// Los dispositivos que se conectan o cambian de batería avisan solos.
+    /// Windows no avisa sin registrar cada dispositivo: se miran cada 10 s.
+    #[cfg(windows)]
     fn watch_bluetooth(me: &Rc<RefCell<Self>>) {
-        let Ok(bus) = gio::bus_get_sync(gio::BusType::System, None::<&gio::Cancellable>) else {
+        let weak = Rc::downgrade(me);
+        let mut p = Poller::glib(move || {
+            if let Some(rt) = weak.upgrade() {
+                rt.borrow_mut().refresh_quick();
+            }
+        });
+        p.every_ms(10_000);
+        me.borrow_mut().pollers.push(p);
+    }
+
+    /// Los dispositivos que se conectan o cambian de batería avisan solos.
+    #[cfg(not(windows))]
+    fn watch_bluetooth(me: &Rc<RefCell<Self>>) {
+        let Some(bus) = bus(gio::BusType::System) else {
             return;
         };
         let weak = Rc::downgrade(me);
@@ -1072,6 +1222,13 @@ impl Runtime {
         }
     }
 
+    /// Windows no deja conectar un dispositivo desde otra app: se abre su página.
+    #[cfg(windows)]
+    fn connect_bluetooth(&mut self, _path: String, _on: bool) {
+        self.command(Cmd::Settings("bluetooth"));
+    }
+
+    #[cfg(not(windows))]
     fn connect_bluetooth(&mut self, path: String, on: bool) {
         {
             let mut core = self.core.borrow_mut();
@@ -1126,7 +1283,13 @@ impl Runtime {
             rt.wifi_scanning = false;
             let mut core = rt.core.borrow_mut();
             core.services.wifi.scanning = false;
-            core.services.wifi.nets = nets.unwrap_or_default();
+            match nets.unwrap_or_else(|_| Ok(Vec::new())) {
+                Ok(nets) => core.services.wifi.nets = nets,
+                Err(e) => {
+                    core.services.wifi.nets.clear();
+                    core.services.wifi.error = e;
+                }
+            }
             core.changed("wifi");
         });
     }
@@ -1235,11 +1398,18 @@ impl Runtime {
                 }
             }
             "long_cmd" => {
-                let rc = glib::home_dir().join(".bashrc");
-                if let Err(e) = longcmd::install(on, &rc, &longcmd::hook_path()) {
-                    eprintln!("comando largo: {e}");
-                    let n = Notice::pill("dialog-error-symbolic", "No se pudo cambiar ~/.bashrc", Some("red"));
-                    self.core.borrow_mut().show_event(5.0, n);
+                let files = longcmd::shell_files(on);
+                let done = files.iter().try_for_each(|rc| longcmd::install(on, rc, &longcmd::hook_path()));
+                let error = match done {
+                    Err(e) => {
+                        eprintln!("comando largo: {e}");
+                        Some(if cfg!(windows) { "No se pudo cambiar tu perfil de PowerShell" } else { "No se pudo cambiar ~/.bashrc" })
+                    }
+                    Ok(()) if files.is_empty() => Some("PowerShell no permite ejecutar scripts en este equipo"),
+                    Ok(()) => None,
+                };
+                if let Some(text) = error {
+                    self.core.borrow_mut().show_event(5.0, Notice::pill("dialog-error-symbolic", text, Some("red")));
                 }
                 self.long_active(on);
             }
@@ -1301,7 +1471,22 @@ impl Runtime {
         }
     }
 
+    #[cfg(windows)]
+    fn poll_media(&mut self) {
+        if std::mem::replace(&mut self.media_busy, true) {
+            return;
+        }
+        let (weak, last) = (self.weak(), self.last_player.clone());
+        glib::MainContext::default().spawn_local(async move {
+            let now = gio::spawn_blocking(move || crate::platform::win::media::poll(last.as_deref())).await;
+            if let Some(rt) = weak.upgrade() {
+                rt.borrow_mut().publish_media(now.unwrap_or_default());
+            }
+        });
+    }
+
     /// Consulta los reproductores sin bloquear; una sola consulta a la vez.
+    #[cfg(not(windows))]
     fn poll_media(&mut self) {
         let Some(bus) = self.bus.clone().filter(|_| !self.media_busy) else {
             return;
@@ -1340,11 +1525,14 @@ impl Runtime {
                 if self.art_loading.as_ref() != Some(&url) {
                     self.art_loading = Some(url.clone());
                     let weak = self.weak();
+                    #[cfg(windows)]
+                    let player = self.last_player.clone().unwrap_or_default();
                     glib::MainContext::default().spawn_local(async move {
-                        let file = gio::File::for_uri(&url);
                         // si falla se guarda vacía: no se vuelve a pedir cada segundo
-                        let bytes = file.load_contents_future().await;
-                        let bytes = bytes.map(|b| b.0.to_vec()).unwrap_or_default();
+                        #[cfg(windows)]
+                        let bytes = gio::spawn_blocking(move || crate::platform::win::media::art(&player).unwrap_or_default()).await.unwrap_or_default();
+                        #[cfg(not(windows))]
+                        let bytes = gio::File::for_uri(&url).load_contents_future().await.map(|b| b.0.to_vec()).unwrap_or_default();
                         if let Some(rt) = weak.upgrade() {
                             let mut rt = rt.borrow_mut();
                             rt.art_loading = None;
@@ -1412,8 +1600,11 @@ impl Runtime {
         match cmd {
             Cmd::Media(method) => {
                 let name = self.core.borrow().services.media.as_ref().map(|m| m.name.clone());
-                if let (Some(bus), Some(name)) = (&self.bus, name) {
-                    media::command(bus, &name, method);
+                #[cfg(windows)]
+                let sent = name.map(|n| drop(gio::spawn_blocking(move || crate::platform::win::media::command(&n, method))));
+                #[cfg(not(windows))]
+                let sent = self.bus.as_ref().zip(name).map(|(bus, n)| media::command(bus, &n, method));
+                if sent.is_some() {
                     let weak = self.weak();
                     glib::timeout_add_local_once(Duration::from_millis(180), move || {
                         if let Some(rt) = weak.upgrade() {
@@ -1431,12 +1622,12 @@ impl Runtime {
                         let Some(rt) = weak.upgrade() else { return };
                         let v = rt.borrow_mut().volume_next.take();
                         if let Some(v) = v {
-                            run_bg(set_argv(volume_backend(), v));
+                            change_volume(Volume::Set(v));
                         }
                     });
                 }
             }
-            Cmd::Mute => run_bg(mute_argv(volume_backend())),
+            Cmd::Mute => change_volume(Volume::Mute),
             Cmd::Quick(key) => {
                 self.core.borrow_mut().services.quick.flip(key);
                 self.core.borrow_mut().changed("quick");
@@ -1445,9 +1636,21 @@ impl Runtime {
             Cmd::WifiScan => self.scan_wifi(),
             Cmd::WifiConnect(net, password) => self.connect_wifi(net, password),
             Cmd::BtConnect(path, on) => self.connect_bluetooth(path, on),
+            #[cfg(windows)]
+            Cmd::Settings(panel) => self.try_bg("No se pudo abrir Configuración", move || {
+                use crate::platform::win;
+                win::open(win::settings_uri(panel))
+            }),
+            #[cfg(windows)]
+            Cmd::Monitor => self.try_bg("No se pudo abrir el Administrador de tareas", || {
+                let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+                crate::platform::win::open(&format!(r"{root}\System32\Taskmgr.exe"))
+            }),
+            #[cfg(not(windows))]
             Cmd::Settings(panel) => self.try_bg("No encontré los ajustes del sistema", move || {
                 settings_command(panel, &Tools::real(), &Desktop::real()).is_some_and(|argv| launch(&argv))
             }),
+            #[cfg(not(windows))]
             Cmd::Monitor => self.try_bg("No encontré un monitor del sistema", || {
                 launch(&monitor_command(&Tools::real(), &Desktop::real()))
             }),
@@ -1615,9 +1818,8 @@ impl Runtime {
             Cmd::PresenceEnroll => self.presence_send(presence_rt::PCmd::Enroll),
             Cmd::PresenceClear => self.presence_send(presence_rt::PCmd::Clear),
             Cmd::OpenTeams => {
-                let app = gio::DesktopAppInfo::new(&format!("{}.desktop", crate::dev::microsoft::TEAMS_APP));
-                let none = None::<&gio::AppLaunchContext>;
-                if !app.is_some_and(|a| a.launch(&[], none).is_ok()) {
+                use crate::dev::microsoft::{TEAMS_APP, TEAMS_WINDOWS};
+                if !crate::events::launch_app(if cfg!(windows) { TEAMS_WINDOWS } else { TEAMS_APP }) {
                     self.core.borrow_mut().open_web("https://teams.microsoft.com/");
                 }
             }
@@ -1853,16 +2055,19 @@ impl Runtime {
     }
 
     fn check_agents(&mut self) {
-        let now = if self.core.borrow().is_feature("agents") {
-            agents::running(Path::new("/proc"), my_uid())
-        } else {
-            Vec::new()
-        };
-        let mut core = self.core.borrow_mut();
-        if core.services.agents_running != now {
-            core.services.agents_running = now;
-            core.changed("agents");
-        }
+        let (weak, on) = (self.weak(), self.core.borrow().is_feature("agents"));
+        glib::MainContext::default().spawn_local(async move {
+            // en otro hilo: mirar todos los procesos detendría la animación unos milisegundos
+            let Ok(found) = gio::spawn_blocking(move || if on { agents::running(Path::new("/proc"), my_uid()) } else { Vec::new() }).await else { return };
+            let Some(rt) = weak.upgrade() else { return };
+            let rt = rt.borrow();
+            let mut core = rt.core.borrow_mut();
+            let now = if core.is_feature("agents") { found } else { Vec::new() };
+            if core.services.agents_running != now {
+                core.services.agents_running = now;
+                core.changed("agents");
+            }
+        });
     }
 
     /// Lee el consumo en otro hilo; la cuota en vivo cada 5 min con un agente en marcha, cada 30 si no.
@@ -1937,6 +2142,7 @@ impl Runtime {
     }
 
     /// Cada texto copiado llega por `wl-paste --watch`, separado por U+001E.
+    #[cfg(not(windows))]
     fn watch_clipboard(me: &Rc<RefCell<Self>>) {
         const SCRIPT: &str = "wl-paste -l 2>/dev/null | grep -q x-kde-passwordManagerHint && exit 0; cat; printf '\\036'";
         let argv = ["wl-paste", "-n", "-t", "text", "--watch", "sh", "-c", SCRIPT].map(std::ffi::OsStr::new);
@@ -1981,12 +2187,18 @@ fn clip_inspect(text: &str) -> Vec<crate::services::devclip::Out> {
 }
 
 /// Copia con `wl-copy`: el texto va por la entrada estándar, no en los argumentos.
+#[cfg(windows)]
+fn copy_text(text: String) {
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    clipboard.set_text(&text);
+    clipboard.store();
+}
+
+#[cfg(not(windows))]
 fn copy_text(text: String) {
     gio::spawn_blocking(move || {
         use std::io::Write;
-        use std::process::{Command, Stdio};
-        let child = Command::new("wl-copy")
-            .env("PATH", exec::SAFE_PATH)
+        let child = exec::command("wl-copy")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2000,8 +2212,8 @@ fn copy_text(text: String) {
     });
 }
 
-/// Usuario de la isla: dueño de `/proc/self` (sin `unsafe` ni libc).
 /// Si el agente corre en Konsole, deja delante su pestaña (por D-Bus de Konsole).
+#[cfg(not(windows))]
 fn konsole_tab(chain: &[u32]) {
     let q = |args: &[&str]| exec::output("qdbus6", args, &[]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     for k in chain {
@@ -2029,15 +2241,11 @@ fn konsole_tab(chain: &[u32]) {
 }
 
 /// Carga un script en KWin por D-Bus, lo ejecuta y lo descarga.
+#[cfg(not(windows))]
 fn kwin_run(script: &str) {
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let path = format!("{dir}/isla-foco.js");
-    let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).and_then(|mut f| {
-        use std::io::Write;
-        f.write_all(script.as_bytes())
-    });
-    if ok.is_err() {
+    if write_private(Path::new(&path), script.as_bytes()).is_err() {
         return;
     }
     let q = |args: &[&str]| exec::output("qdbus6", args, &[]).ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
@@ -2051,9 +2259,9 @@ fn kwin_run(script: &str) {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Usuario de la isla: dueño de `/proc/self` (sin `unsafe` ni libc).
 fn my_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
+    crate::platform::owner("/proc/self".as_ref()).unwrap_or(u32::MAX)
 }
 
 /// Estado de los servidores locales (`services/servers.py`).
@@ -2259,8 +2467,7 @@ impl Runtime {
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
             let got = gio::spawn_blocking(|| {
-                let ss = exec::output("ss", &["-ltnpH"], &[]).ok().filter(|o| o.status.success())?;
-                let ss = String::from_utf8_lossy(&ss.stdout);
+                let ss = srv::listening()?;
                 let (items, ports) = (srv::parse_ss(&ss, &srv::SysProc), srv::parse_ports(&ss));
                 const FMT: &str = "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Image}}";
                 let docker = exec::output("docker", &["ps", "--format", FMT], &[])
@@ -2268,6 +2475,9 @@ impl Runtime {
                     .filter(|o| o.status.success())
                     .map(|o| srv::parse_docker_ps(&String::from_utf8_lossy(&o.stdout)));
                 let restarting = docker.as_deref().map(srv::restarting);
+                #[cfg(windows)] // Docker Desktop: si `docker ps` responde, está en marcha
+                let dockerd = exec::installed("docker").then_some(docker.is_some());
+                #[cfg(not(windows))]
                 let dockerd = exec::output("systemctl", &["show", "-p", "LoadState", "-p", "ActiveState", "docker.service"], &[("LANG", "C")])
                     .ok()
                     .and_then(|o| srv::dockerd_state(&String::from_utf8_lossy(&o.stdout)));
@@ -2319,10 +2529,11 @@ impl Runtime {
         self.publish_dev();
         std::thread::spawn(move || {
             // el número de puerto pudo pasar a otro proceso: solo se cierra si el pid sigue ahí
-            let still = exec::output("ss", &["-ltnpH"], &[])
-                .ok()
-                .is_some_and(|o| srv::parse_ports(&String::from_utf8_lossy(&o.stdout)).iter().any(|p| p.port == port && p.pid == Some(pid)));
+            let still = srv::listening().is_some_and(|ss| srv::parse_ports(&ss).iter().any(|p| p.port == port && p.pid == Some(pid)));
             if still {
+                #[cfg(windows)]
+                crate::platform::win::process::kill(pid, None);
+                #[cfg(not(windows))]
                 let _ = std::process::Command::new("/bin/kill").args(["-TERM", "--", &pid.to_string()]).status();
             }
         });
@@ -2330,6 +2541,11 @@ impl Runtime {
 
     fn docker_logs(&mut self, key: &str) {
         let Some(argv) = self.sv.docker.get(key).and_then(srv::logs_argv) else { return };
+        // los nombres ya están validados: sin espacios ni comillas
+        #[cfg(windows)]
+        if crate::platform::win::open_with(&exec::find(&argv[0]).to_string_lossy(), &argv[1..].join(" ")) {
+            return;
+        }
         let which = |n: &str| glib::find_program_in_path(n).map(|p| p.display().to_string());
         let home = glib::home_dir().display().to_string();
         if !crate::dev::terminal::terminal_argv(&home, &argv, which).is_some_and(|t| launch(&t)) {
@@ -2419,8 +2635,7 @@ impl Runtime {
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
             let read = gio::spawn_blocking(move || {
-                let o = exec::output("df", &["-P", "-k"], &[("LANG", "C")]).ok()?;
-                let disks = ops::parse_df(&String::from_utf8_lossy(&o.stdout));
+                let disks = read_disks()?;
                 let new = ops::disk_alerts(&disks, &mut warned);
                 let mut heavy = Vec::new();
                 if !new.is_empty() {
@@ -2532,7 +2747,7 @@ impl Runtime {
         if self.sv.dockerd.is_none() {
             return;
         }
-        self.sv.hint = if on { "Reanudando Docker…" } else { "Suspendiendo Docker… (puede pedir tu contraseña)" }.into();
+        self.sv.hint = if on { "Reanudando Docker…" } else { if cfg!(windows) { "Suspendiendo Docker…" } else { "Suspendiendo Docker… (puede pedir tu contraseña)" } }.into();
         self.publish_dev();
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
@@ -2549,7 +2764,7 @@ impl Runtime {
                     let err = String::from_utf8_lossy(&o.stderr);
                     format!("No se pudo: {}", err.lines().next().unwrap_or("¿cancelaste la contraseña?"))
                 }
-                _ => "No se pudo ejecutar systemctl".into(),
+                _ => format!("No se pudo ejecutar {}", srv::dockerd_argv(on)[0]),
             };
             rt.scan_servers(false);
             rt.publish_dev();
@@ -2830,6 +3045,11 @@ impl Runtime {
     }
 
     fn open_editor(&self, path: &str) {
+        #[cfg(windows)]
+        if crate::platform::win::editor().is_some_and(|ed| launch(&[ed.to_string_lossy().into_owned(), path.to_string()])) {
+            return;
+        }
+        #[cfg(not(windows))]
         for ed in ["code", "cursor", "codium", "subl"] {
             if glib::find_program_in_path(ed).is_some() && launch(&[ed.to_string(), path.to_string()]) {
                 return;
@@ -2873,7 +3093,7 @@ impl Runtime {
                         .git
                         .repos
                         .iter()
-                        .filter(|r| r.path == root || r.path.starts_with(&format!("{root}/")))
+                        .filter(|r| Path::new(&r.path).starts_with(&root))
                         .count();
                     (f.clone(), n)
                 })
@@ -3011,7 +3231,7 @@ impl Runtime {
         if !self.core.borrow().is_feature("github") || self.gh.loading {
             return;
         }
-        if glib::find_program_in_path("gh").is_none() {
+        if !exec::installed("gh") {
             self.gh.state = "nogh";
             return self.publish_dev();
         }
@@ -3303,7 +3523,7 @@ impl Runtime {
         if !self.core.borrow().is_feature("deploys") || self.gh.deploys_loading {
             return;
         }
-        if glib::find_program_in_path("gh").is_none() {
+        if !exec::installed("gh") {
             return;
         }
         let now = epoch();
@@ -3460,7 +3680,7 @@ impl Runtime {
             }
             targets.truncate(ci::MAX_REPOS);
         }
-        if targets.is_empty() || glib::find_program_in_path("gh").is_none() {
+        if targets.is_empty() || !exec::installed("gh") {
             if !self.ci.items.is_empty() {
                 self.ci.items.clear();
                 self.publish_dev();
@@ -3723,8 +3943,7 @@ impl Runtime {
     fn long_active(&mut self, on: bool) {
         let root = longcmd::runtime_dir();
         if on && self.long_watch.is_none() {
-            use std::os::unix::fs::DirBuilderExt;
-            if let Err(e) = std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&root) {
+            if let Err(e) = private_dir(&root) {
                 return eprintln!("comando largo: {e}");
             }
             let dir = gio::File::for_path(&root);
@@ -3818,7 +4037,7 @@ fn min_hhmm(m: i32) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
-/// Argumentos útiles de una llamada `Notify` vista en el bus.
+/// Un aviso de otra app, tal como llega del bus o de Windows; los textos ya van sin marcas.
 struct RawNotify {
     app: String,
     icon: String,
@@ -3826,15 +4045,19 @@ struct RawNotify {
     body: String,
     desktop: String,
     urgent: bool,
+    /// El sistema pide no molestar.
+    quiet: bool,
     image: Option<NotifImage>,
 }
 
 /// Imagen que trae un aviso: una ruta o los píxeles (`image-data`, firma `(iiibiiay)`).
 enum NotifImage {
     Path(String),
+    #[cfg_attr(windows, allow(dead_code))]
     Pixels { w: i32, h: i32, stride: i32, alpha: bool, bits: i32, data: Vec<u8> },
 }
 
+#[cfg(not(windows))]
 /// Ruta local de una imagen de aviso («file://…» o absoluta); None si no es un archivo.
 fn notif_image_path(s: &str) -> Option<String> {
     let p = s.strip_prefix("file://").unwrap_or(s);
@@ -3846,7 +4069,6 @@ fn notif_image_file(img: NotifImage) -> Option<String> {
     match img {
         NotifImage::Path(p) => Some(p),
         NotifImage::Pixels { w, h, stride, alpha, bits, data } => {
-            use std::os::unix::fs::DirBuilderExt;
             // valida antes de confiar en lo que dice el remitente
             let ch = if alpha { 4 } else { 3 };
             if bits != 8 || w <= 0 || h <= 0 || w > 4096 || h > 4096 || stride < w * ch || data.len() < (stride * (h - 1) + w * ch) as usize {
@@ -3854,18 +4076,17 @@ fn notif_image_file(img: NotifImage) -> Option<String> {
             }
             let pb = gtk::gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from_owned(data), gtk::gdk_pixbuf::Colorspace::Rgb, alpha, 8, w, h, stride);
             let dir = Path::new(&std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("isla-avisos");
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+            private_dir(&dir).ok()?;
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             // se reutilizan 64 nombres (la lista guarda 60 avisos): no se acumulan archivos
             let path = dir.join(format!("{}.png", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64));
-            pb.savev(&path, "png", &[]).ok()?;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
+            write_private(&path, &pb.save_to_bufferv("png", &[]).ok()?).ok()?;
             Some(path.to_string_lossy().into_owned())
         }
     }
 }
 
+#[cfg(not(windows))]
 fn raw_notify(msg: &gio::DBusMessage) -> Option<RawNotify> {
     if msg.member().as_deref() != Some("Notify") || msg.interface().as_deref() != Some("org.freedesktop.Notifications") {
         return None;
@@ -3903,11 +4124,24 @@ fn raw_notify(msg: &gio::DBusMessage) -> Option<RawNotify> {
         .find_map(|p| notif_image_path(&p))
         .map(NotifImage::Path);
     // la especificación da prioridad a image-data sobre image-path y el icono
-    Some(RawNotify { app: s(0), icon: s(2), summary: s(3), body: s(4), desktop, urgent, image: pixels.or(path) })
+    let plain = |i: usize| crate::capture_flow::strip_markup(&s(i));
+    Some(RawNotify { app: s(0), icon: s(2), summary: plain(3), body: plain(4), desktop, urgent, quiet: false, image: pixels.or(path) })
 }
 
 impl Runtime {
+    /// Avisos de cualquier app: se consultan a Windows.
+    #[cfg(windows)]
+    fn notify_start(me: &Rc<RefCell<Self>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::platform::win::notify::listen(move |t| {
+            let image = t.logo.map(NotifImage::Path);
+            let _ = tx.send(RawNotify { app: t.app, icon: String::new(), summary: t.title, body: t.body, desktop: t.id, urgent: false, quiet: t.quiet, image });
+        });
+        Self::notify_watch(me, rx);
+    }
+
     /// Avisos del escritorio: se observan las llamadas `Notify` de cualquier app (BecomeMonitor).
+    #[cfg(not(windows))]
     fn notify_start(me: &Rc<RefCell<Self>>) {
         let conn = match crate::platform::notify::monitor_connection() {
             Ok(c) => c,
@@ -3942,6 +4176,10 @@ impl Runtime {
             return eprintln!("avisos: el bus no permite observar Notify: {e}");
         }
         me.borrow_mut().notify_conn = Some(conn);
+        Self::notify_watch(me, rx);
+    }
+
+    fn notify_watch(me: &Rc<RefCell<Self>>, rx: std::sync::mpsc::Receiver<RawNotify>) {
         let weak = Rc::downgrade(me);
         glib::timeout_add_local(Duration::from_millis(250), move || {
             let Some(rt) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -3953,7 +4191,6 @@ impl Runtime {
     }
 
     fn on_notify(&self, raw: RawNotify) {
-        use crate::capture_flow::strip_markup;
         let icon = if raw.icon.is_empty() || raw.icon.starts_with('/') || raw.icon.starts_with("file://") {
             "preferences-system-notifications-symbolic".to_string()
         } else {
@@ -3961,12 +4198,14 @@ impl Runtime {
         };
         let app = if raw.app.is_empty() { "Sistema".to_string() } else { raw.app };
         let image = raw.image.and_then(notif_image_file);
-        let mut n = crate::core::Notification::new(&app, &icon, &strip_markup(&raw.summary), &strip_markup(&raw.body));
+        let mut n = crate::core::Notification::new(&app, &icon, &raw.summary, &raw.body);
         n.desktop = raw.desktop;
         n.urgent = raw.urgent;
         n.image = image.clone();
         n.time = epoch();
-        n.action = match crate::dev::microsoft::ms_kind(&n.app, &n.desktop, &n.summary, &n.body) {
+        let kind = crate::dev::microsoft::ms_kind(&n.app, &n.desktop, &n.summary, &n.body);
+        // en Windows, Teams y Outlook suelen ser apps: se abre la web solo si avisa el navegador
+        n.action = match kind.filter(|_| cfg!(not(windows)) || crate::dev::microsoft::from_browser(&n.app)) {
             Some("teams") => crate::events::Action::OpenWeb("https://teams.microsoft.com/".into()),
             Some(_) => crate::events::Action::OpenWeb(crate::dev::microsoft::OUTLOOK_URL.into()),
             None => crate::events::Action::LaunchApp { desktop: n.desktop.clone(), app: n.app.clone() },
@@ -3974,7 +4213,7 @@ impl Runtime {
         let mut core = self.core.borrow_mut();
         core.notify(n); // clasifica Teams y Outlook
         let n = core.notifications()[0].clone();
-        let dnd = core.services.quick.dnd == Some(true);
+        let dnd = core.services.quick.dnd == Some(true) || raw.quiet;
         if !dnd || n.urgent {
             let mut card = Notice::card(&n.icon, &n.app, &n.summary, &n.body);
             card.cat = crate::ui::tab::notif_cat(&n.app, &n.desktop, &n.summary, &n.body, n.ms.as_deref(), n.urgent);

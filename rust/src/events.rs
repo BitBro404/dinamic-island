@@ -846,11 +846,27 @@ pub fn desktop_matches_app(desktop: &str, app: &str) -> bool {
     !d.is_empty() && !a.is_empty() && (d.contains(&a) || a.contains(&d))
 }
 
+/// Abre una app por el nombre de su archivo `.desktop`; en Windows, por su identificador.
+pub fn launch_app(name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::gio::prelude::*;
+        let id = format!("{}.desktop", name.trim_end_matches(".desktop"));
+        gtk::gio::DesktopAppInfo::new(&id).is_some_and(|a| a.launch(&[], None::<&gtk::gio::AppLaunchContext>).is_ok())
+    }
+    #[cfg(windows)]
+    return crate::platform::win::launch_app(name);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 fn launch_notif_app(desktop: &str, app: &str) -> bool {
-    use gtk::gio::prelude::*;
-    let id = |s: &str| format!("{}.desktop", s.trim_end_matches(".desktop"));
-    let try_launch = |name: &str| {
-        gtk::gio::DesktopAppInfo::new(&id(name)).is_some_and(|a| a.launch(&[], None::<&gtk::gio::AppLaunchContext>).is_ok())
-    };
-    (desktop_matches_app(desktop, app) && try_launch(desktop)) || try_launch(&app.to_lowercase())
+    // en Windows el identificador lo pone el sistema, no quien envía el aviso
+    if cfg!(windows) {
+        return launch_app(desktop);
+    }
+    (desktop_matches_app(desktop, app) && launch_app(desktop)) || launch_app(&app.to_lowercase())
 }

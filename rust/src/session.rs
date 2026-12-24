@@ -4,7 +4,6 @@
 
 use gtk::gio::{self, BusType, DBusCallFlags, DBusSignalFlags, SignalSubscriptionId};
 use gtk::glib::{self, ToVariant};
-use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -79,9 +78,7 @@ pub fn on_sleep(awake: bool) -> Vec<SleepEffect> {
 }
 
 fn current_uid() -> u32 {
-    std::fs::metadata("/proc/self")
-        .map(|m| m.uid())
-        .unwrap_or(0)
+    crate::platform::owner("/proc/self".as_ref()).unwrap_or(0)
 }
 
 /// Ruta de la sesión «Display» de logind; la isla puede no pertenecer a ella (setsid).
@@ -206,5 +203,5 @@ where
 
 /// Conexiones reales, con timeout corto: si logind no está, la isla sigue funcionando.
 pub fn real_bus() -> Option<gio::DBusConnection> {
-    gio::bus_get_sync(BusType::System, None::<&gio::Cancellable>).ok()
+    crate::platform::dbus::bus(BusType::System)
 }

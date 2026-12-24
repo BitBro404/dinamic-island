@@ -6,6 +6,7 @@ use crate::pages::states::HomeState;
 use crate::pages::Page;
 use crate::panel::pages::{self, act_button, View};
 use crate::panel::Cmd;
+use crate::platform::ported;
 use crate::services::quick::Quick;
 use crate::ui::draw::{Spectrum, WeatherIcon};
 use crate::ui::pill_view::{media_buttons, set_play_icon, MediaCallback};
@@ -74,6 +75,17 @@ pub struct HomeView {
     /// Casillas colocadas ahora en la rejilla.
     shown: RefCell<Vec<bool>>,
     state: RefCell<HomeState>,
+}
+
+/// Función del sistema que necesita un botón de Inicio.
+fn needs(c: &Cmd) -> &'static str {
+    match c {
+        Cmd::Shot(_) | Cmd::Record(_) => "capture",
+        Cmd::Go("clip") => "clipboard",
+        Cmd::Settings(_) => "settings",
+        Cmd::Go(page) => page,
+        _ => "",
+    }
 }
 
 pub fn plain(text: &str, cls: &str) -> Label {
@@ -147,6 +159,7 @@ impl HomeView {
         vol.pack_start(&mute, false, false, 0);
         vol.pack_start(&scale, true, true, 0);
         vol.pack_start(&vol_text, false, false, 0);
+        vol.set_no_show_all(!ported("volume"));
         root.pack_start(&vol, false, false, 0);
 
         let grid = Grid::new();
@@ -189,7 +202,7 @@ impl HomeView {
         ];
         for items in rows {
             let links = gtk::Box::new(Orientation::Horizontal, 6);
-            for (icon, text, tip, c) in items {
+            for (icon, text, tip, c) in items.iter().filter(|i| ported(needs(&i.3))) {
                 let b = act_button(icon, text, tip, cmd, c.clone());
                 if matches!(c, Cmd::Go("notifs")) {
                     // contador de avisos sin leer encima del botón
@@ -204,7 +217,9 @@ impl HomeView {
                 }
                 links.pack_start(&b, true, true, 0);
             }
-            root.pack_start(&links, false, false, 0);
+            if !links.children().is_empty() {
+                root.pack_start(&links, false, false, 0);
+            }
         }
 
         let dev = gtk::Box::new(Orientation::Vertical, 6);

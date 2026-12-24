@@ -1,5 +1,6 @@
 //! Ajustes rápidos de Inicio: Wi-Fi, Bluetooth, avión, no molestar, oscuro, luz nocturna, ahorro,
 //! despierto y cuidado de batería. Todo se lee y se cambia en un hilo aparte, solo con el panel abierto.
+#![cfg_attr(windows, allow(dead_code))] // lo usa la parte de Linux
 
 use crate::pages::data::BtDevice;
 use crate::platform::chain::{pick, Tools};
@@ -77,7 +78,7 @@ enum Awake {
 static AWAKE: Mutex<Option<Awake>> = Mutex::new(None);
 
 fn bus(kind: BusType) -> Option<DBusConnection> {
-    gio::bus_get_sync(kind, None::<&gio::Cancellable>).ok()
+    crate::platform::dbus::bus(kind)
 }
 
 fn call<T: FromVariant>(
@@ -233,6 +234,14 @@ fn charge_device(sys: &DBusConnection) -> Option<String> {
 
 /// Lee todo. Bloquea: llamar desde un hilo.
 pub fn read() -> Quick {
+    #[cfg(windows)]
+    return crate::platform::win::devices::quick();
+    #[cfg(not(windows))]
+    read_desktop()
+}
+
+#[cfg(not(windows))]
+fn read_desktop() -> Quick {
     let mut q = Quick {
         airplane: airplane(),
         // shortcut: oscuro y luz nocturna solo por gsettings; KDE, gammastep y redshift sin casilla
@@ -319,6 +328,14 @@ fn toggle_awake(ses: &DBusConnection) {
 
 /// Cambia un ajuste partiendo de su estado real. Bloquea: llamar desde un hilo.
 pub fn toggle(key: &str) {
+    #[cfg(windows)]
+    crate::platform::win::devices::toggle(key);
+    #[cfg(not(windows))]
+    toggle_desktop(key);
+}
+
+#[cfg(not(windows))]
+fn toggle_desktop(key: &str) {
     let (Some(sys), Some(ses)) = (bus(BusType::System), bus(BusType::Session)) else {
         return;
     };

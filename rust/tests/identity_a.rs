@@ -18,7 +18,6 @@ use identity::{
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,8 +62,13 @@ impl Drop for TempDir {
     }
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
+/// Permisos exactos en Linux; en Windows los da la carpeta del usuario y basta con que exista.
+fn assert_mode(path: &Path, expected: u32) {
+    let meta = fs::metadata(path).unwrap();
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777, expected);
+    #[cfg(not(unix))]
+    let _ = (meta, expected);
 }
 
 #[test]
@@ -116,8 +120,8 @@ fn ensure_models_verifica_descarga_y_usa_permisos_privados() {
     assert_eq!(calls.get(), 1);
     let path = &paths["mini"];
     assert_eq!(fs::read(path).unwrap(), BODY);
-    assert_eq!(mode(path), 0o600);
-    assert_eq!(mode(dir.path()), 0o700);
+    assert_mode(path, 0o600);
+    assert_mode(dir.path(), 0o700);
     ensure_models(&fetch, dir.path(), fake_sha, &[("mini", spec)]).unwrap();
     assert_eq!(calls.get(), 1);
 }
@@ -165,8 +169,8 @@ fn galeria_rechaza_vectores_vacios_o_no_finitos_y_guarda_solo_vectores() {
     assert_eq!(g.templates().len(), 1 + MAX_ROTATING);
     assert_eq!(g.templates()[0], vec![0.1]);
     assert_eq!(g.templates()[1], vec![5.0]);
-    assert_eq!(mode(&path), 0o600);
-    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    assert_mode(&path, 0o600);
+    assert_mode(path.parent().unwrap(), 0o700);
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"embedding\""));
     assert!(!text.contains("image"));
@@ -877,4 +881,10 @@ fn borrar_identidad_devuelve_al_modo_anterior_y_limpia_la_pregunta() {
         files.insert(entry.unwrap().file_name());
     }
     assert!(files.is_empty());
+}
+
+#[test]
+fn sha256_del_sistema() {
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(isla_dinamica::identity::sha256sum_hex(b"abc"), abc);
 }

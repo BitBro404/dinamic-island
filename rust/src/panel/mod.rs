@@ -194,6 +194,10 @@ pub fn stack_request(view: &str, size: (i32, i32), vertical: bool, bubbles: usiz
 /// Primera batería de `base` (normalmente `/sys/class/power_supply`).
 // shortcut: sysfs en vez de UPower (sin «Full» ni tope de carga); pasar a UPower si hace falta paridad.
 pub fn read_battery(base: &std::path::Path) -> Battery {
+    #[cfg(windows)]
+    if base == std::path::Path::new("/sys/class/power_supply") {
+        return crate::platform::win::system::battery();
+    }
     let leer = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let Ok(dirs) = std::fs::read_dir(base) else {
         return Battery::default();

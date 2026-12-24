@@ -1,4 +1,5 @@
 //! Cerrar sesión y mantener despierto: cadenas compartidas con `--doctor`.
+#![cfg_attr(windows, allow(unused_imports))] // los usa la parte de Linux
 
 use crate::platform::chain::{pick, Method, Tools};
 use crate::platform::desktop::Desktop;
@@ -115,6 +116,14 @@ pub fn inhibit_argv() -> &'static [&'static str] {
 
 /// Cierra la sesión con el método de este escritorio. Bloquea: llamar desde un hilo.
 pub fn logout() -> bool {
+    #[cfg(windows)]
+    return crate::platform::win::power("Logout");
+    #[cfg(not(windows))]
+    logout_desktop()
+}
+
+#[cfg(not(windows))]
+fn logout_desktop() -> bool {
     let methods = logout_methods();
     let Some(m) = pick(&methods, &Tools::real(), &Desktop::real()) else {
         return false;
@@ -138,6 +147,14 @@ pub fn logout() -> bool {
 
 /// Suspende, reinicia o apaga con logind (`Suspend`, `Reboot`, `PowerOff`). Bloquea.
 pub fn login1(method: &str) -> bool {
+    #[cfg(windows)]
+    return crate::platform::win::power(method);
+    #[cfg(not(windows))]
+    logind(method)
+}
+
+#[cfg(not(windows))]
+fn logind(method: &str) -> bool {
     let none = None::<&gio::Cancellable>;
     let path = "/org/freedesktop/login1";
     let iface = "org.freedesktop.login1.Manager";

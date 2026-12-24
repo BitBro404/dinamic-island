@@ -1,4 +1,5 @@
 //! CPU, RAM y temperatura: lecturas y formatos puros de `services/sysmon.py`.
+#![cfg_attr(windows, allow(unused_imports))] // los usa la parte de Linux
 
 use crate::fmt::fmt_size;
 use std::collections::HashMap;
@@ -65,7 +66,13 @@ pub fn parse_stat(raw: &str) -> Option<(String, u64, u64)> {
     Some((raw.get(open + 1..close)?.into(), num(11)? + num(12)?, num(21)? * 4096))
 }
 
+#[cfg(windows)]
+pub fn sample(_temp: Option<&Path>) -> Option<Raw> {
+    crate::platform::win::system::sample()
+}
+
 /// Lee `/proc`. Son cientos de archivos: llamar desde un hilo.
+#[cfg(not(windows))]
 pub fn sample(temp: Option<&Path>) -> Option<Raw> {
     let cpu = parse_cpu_line(read_to_string("/proc/stat").ok()?.lines().next()?)?;
     let mem = read_to_string("/proc/meminfo").ok()?;

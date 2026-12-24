@@ -1,6 +1,15 @@
 //! Utilidades D-Bus compartidas: validar la firma antes de leer una respuesta.
 
+use gtk::gio;
 use gtk::glib::{FromVariant, Variant, VariantTy};
+
+/// Conexión al bus. En Windows no hay: GLib intentaría arrancar uno propio.
+pub fn bus(kind: gio::BusType) -> Option<gio::DBusConnection> {
+    if cfg!(windows) {
+        return None;
+    }
+    gio::bus_get_sync(kind, None::<&gio::Cancellable>).ok()
+}
 
 /// Comprueba la firma completa; una respuesta inesperada no debe interpretarse como éxito.
 pub fn expect_signature(value: &Variant, expected: &str) -> Result<(), String> {
