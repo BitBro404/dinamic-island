@@ -25,6 +25,41 @@ pub struct Pr {
     pub head: String,
 }
 
+/// Repo de la cuenta en GitHub, para clonarlo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Remote {
+    pub slug: String,
+    pub desc: String,
+    pub private: bool,
+    pub archived: bool,
+    pub pushed: i64,
+}
+
+/// Los 100 con actividad más reciente: propios, de tus organizaciones y en los que colaboras.
+pub const REPOS_API: &str = "user/repos?per_page=100&sort=pushed";
+
+pub fn parse_repos(v: &Value, now: i64) -> Vec<Remote> {
+    let flag = |r: &Value, k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let Some(list) = v.as_array() else { return Vec::new() };
+    list.iter()
+        .filter_map(|r| {
+            let slug = text(r.get("full_name")).filter(|s| valid_slug(s))?;
+            Some(Remote {
+                slug: slug.into(),
+                desc: text(r.get("description")).unwrap_or_default().trim().into(),
+                private: flag(r, "private"),
+                archived: flag(r, "archived"),
+                pushed: iso_ts(text(r.get("pushed_at")), now),
+            })
+        })
+        .collect()
+}
+
+/// Los que no tienen copia en ninguno de estos repos locales (GitHub no distingue mayúsculas).
+pub fn without_copy<'a>(repos: &'a [Remote], local: &[&str]) -> Vec<&'a Remote> {
+    repos.iter().filter(|r| !local.iter().any(|l| l.eq_ignore_ascii_case(&r.slug))).collect()
+}
+
 /// Detalle de una PR (`gh pr view --json PR_FIELDS`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrDetail {
@@ -500,6 +535,21 @@ pub fn gh_env(token: Option<&str>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repos_para_clonar() {
+        let v = serde_json::json!([
+            {"full_name": "Ana/web", "description": "Mi web", "private": true, "archived": false, "pushed_at": "2026-11-22T10:00:00Z"},
+            {"full_name": "ana/api", "description": null, "pushed_at": null},
+            {"full_name": "--upload-pack=x/y"}, {"full_name": "ana/.."}, {}
+        ]);
+        let r = parse_repos(&v, 42);
+        assert_eq!(r.len(), 2); // lo que no es un «owner/repo» válido no llega a la orden
+        assert_eq!((r[0].desc.as_str(), r[0].private, r[0].pushed), ("Mi web", true, 1_795_341_600));
+        assert_eq!((r[1].desc.as_str(), r[1].private), ("", false));
+        assert_eq!(without_copy(&r, &["ana/WEB"]), vec![&r[1]]);
+        assert!(parse_repos(&serde_json::json!({"message": "x"}), 0).is_empty());
+    }
 
     #[test]
     fn consultas_validadas() {

@@ -120,6 +120,10 @@ pub enum Cmd {
     PresenceIdentity(bool),
     OpenTeams,
     GhSwitch(String),
+    /// Clona con esa cuenta ese repo suyo («owner/repo»).
+    GhClone(String, String),
+    /// Carpeta donde se clonan los repos.
+    GhCloneDir(String),
     /// repo, número, acción (approve | merge | close)
     PrAction(String, u64, &'static str),
     /// Abre el detalle de una PR (repo, número).
