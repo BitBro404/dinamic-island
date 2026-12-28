@@ -14,6 +14,8 @@ fn detecta_agentes_por_su_orden() {
     assert_eq!(agent_of(&argv(&["node", "/x/bin/codex.js"])), Some("codex"));
     assert_eq!(agent_of(&argv(&["/opt/code/code", "--type=renderer"])), None);
     assert_eq!(agent_of(&argv(&["claude", "-p", "/usage"])), None);
+    // la consulta de ClickUp de la propia isla
+    assert_eq!(agent_of(&argv(&["claude", "-p", "--allowedTools", isla_dinamica::services::clickup::TOOL])), None);
     assert_eq!(agent_of(&argv(&["bash"])), None);
 }
 
@@ -157,4 +159,19 @@ fn cuota_de_la_app_de_escritorio() {
     assert_eq!(l.iter().map(|l| l.window_minutes).collect::<Vec<_>>(), [10080]);
     assert_eq!(claude_desktop(&dir.join("no"), t), (Vec::new(), None));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn la_consulta_de_clickup_no_es_una_sesion_tuya() {
+    let d = std::env::temp_dir().join(format!("isla-sesiones-{}", std::process::id()));
+    let (root, proc) = (d.join("sessions"), d.join("proc"));
+    std::fs::create_dir_all(&root).unwrap();
+    for (pid, args) in [(11, "claude\0--resume\0".to_string()), (12, format!("claude\0-p\0{}\0", isla_dinamica::services::clickup::TOOL))] {
+        std::fs::create_dir_all(proc.join(pid.to_string())).unwrap();
+        std::fs::write(proc.join(format!("{pid}/cmdline")), args).unwrap();
+        std::fs::write(root.join(format!("{pid}.json")), format!(r#"{{"pid":{pid},"status":"busy","cwd":"/x/web"}}"#)).unwrap();
+    }
+    let ids: Vec<String> = isla_dinamica::services::agents::claude_sessions(&root, &proc).into_iter().map(|s| s.0).collect();
+    assert_eq!(ids, ["claude-11"]);
+    let _ = std::fs::remove_dir_all(&d);
 }

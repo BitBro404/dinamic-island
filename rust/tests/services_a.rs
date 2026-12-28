@@ -548,6 +548,26 @@ mod tareas_del_dia {
     }
 
     #[test]
+    fn una_tarea_de_clickup_se_enlaza_una_sola_vez() {
+        let p = dir("enlace");
+        let mut d = DayTasks::load(&p);
+        let url = Some("https://app.clickup.com/t/abc1".to_string());
+        assert!(d.start_from("clickup:abc1", url.clone(), "Portada", None, T0));
+        let t = pasa(&mut d, T0, 20);
+        d.finish(t);
+        // cambió de nombre allí y se retoma: misma tarea, mismo tiempo
+        assert!(d.start_from("clickup:abc1", url.clone(), "Portada nueva", None, t));
+        assert_eq!(d.items.len(), 1);
+        assert_eq!((total(&d, "Portada"), d.running()), (20.0, true));
+        let d = DayTasks::load(&p);
+        assert_eq!((d.items[0].source.as_deref(), &d.items[0].url), (Some("clickup:abc1"), &url));
+        // los archivos de antes no traen esos campos
+        std::fs::write(p.join("tasks.json"), r#"{"current":null,"tasks":[{"id":"1","text":"vieja"}]}"#).unwrap();
+        assert_eq!(DayTasks::load(&p).items[0].source, None);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
     fn suspender_y_bloquear_no_suman() {
         let p = dir("saltos");
         let mut d = DayTasks::load(&p);

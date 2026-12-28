@@ -45,7 +45,7 @@ CARGO=$(command -v cargo) ./install.sh
 | | |
 |---|---|
 | **Escritorio** | Música, volumen, Wi‑Fi, Bluetooth, batería, avisos, portapapeles, capturas y grabación de pantalla |
-| **Tu día** | Tarea actual con su tiempo, resumen para copiar, recordatorios, pomodoro, clima y dólar (TRM) |
+| **Tu día** | Tarea actual con su tiempo, tus tareas de ClickUp (opcional), resumen para copiar, recordatorios, pomodoro, clima y dólar (TRM) |
 | **Desarrollo** | Estado de tus repos, pull requests, CI y despliegues de GitHub, servidores locales y Docker |
 | **Agentes de IA** | Consumo de Claude, Codex y otros, y aviso cuando uno termina o te pregunta algo |
 | **Presencia** (experimental) | Bloquea la sesión si la cámara no ve a nadie. Viene apagada y nunca guarda fotos |

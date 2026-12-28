@@ -24,6 +24,11 @@ pub struct Task {
     pub project: String,
     #[serde(default)]
     pub branch: String,
+    /// De dónde viene: «clickup:<id>». Sin él, la escribiste tú.
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     #[serde(default)]
     pub done_at: Option<f64>,
     /// Fecha local «AAAA-MM-DD» → segundos.
@@ -116,6 +121,26 @@ impl DayTasks {
         self.items.push(Task { id: id.clone(), text, project, branch, ..Default::default() });
         self.resume(&id, now);
         true
+    }
+
+    /// Empieza una tarea de otro servicio o sigue con la que ya se enlazó, sin duplicarla.
+    pub fn start_from(&mut self, source: &str, url: Option<String>, text: &str, context: Option<(String, String)>, now: f64) -> bool {
+        if let Some(id) = self.items.iter().find(|t| t.source.as_deref() == Some(source)).map(|t| t.id.clone()) {
+            self.resume(&id, now);
+            return true;
+        }
+        if !self.start(text, context, now) {
+            return false;
+        }
+        if let Some(t) = self.items.last_mut() {
+            (t.source, t.url) = (Some(source.into()), url);
+        }
+        self.save(now);
+        true
+    }
+
+    pub fn locked(&self) -> bool {
+        self.locked
     }
 
     pub fn resume(&mut self, id: &str, now: f64) {

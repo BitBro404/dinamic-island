@@ -17,7 +17,7 @@ fn defaults_y_features_apagadas() {
     assert_eq!(c.dock.pos, 0.5);
     assert_eq!(c.presence.minutes, 5);
     assert_eq!(c.pomodoro.work, 25);
-    assert_eq!(FEATURE_DEFAULTS.len(), 3);
+    assert_eq!(FEATURE_DEFAULTS.len(), 4);
     assert!(!c.feature("presence"));
     assert!(c.feature("github"));
 }

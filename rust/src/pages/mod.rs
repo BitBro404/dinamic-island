@@ -234,6 +234,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "La tarea en la que trabajas con su tiempo y un resumen de hoy (tareas, commits y PR) para copiar",
     },
     Feature {
+        key: "clickup",
+        title: "ClickUp en Mi día",
+        desc: "Tus tareas abiertas de ClickUp, leídas por Claude cada 5 min. Gasta algo de tu cuota de Claude",
+    },
+    Feature {
         key: "fx",
         title: "Dólar (TRM)",
         desc: "TRM del día, su variación y un conversor USD ⇄ COP",

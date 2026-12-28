@@ -1,6 +1,6 @@
 # Plan: tareas de ClickUp en «Mi día», traídas por Claude
 
-Estado: **tarea 2 hecha; el resto, en espera por petición del usuario** (2026-12-28). Rama `rust`. Continúa `2026-12-28-tarea-actual-resumen.md`.
+Estado: **hecho y probado a mano por el usuario** (2026-12-28). Rama `feat/clickup`, aparte del PR de la 1.0. Continúa `2026-12-28-tarea-actual-resumen.md`.
 
 ## Objetivo
 
@@ -70,10 +70,10 @@ Excluido: escribir en ClickUp, avisos de asignación, estado o comentarios, otro
 - [x] 0. El usuario inicia sesión con `claude auth login`.
 - [x] 1. Comprobar la consulta real y medir tokens, coste y duración. **Se informa antes de seguir.** (Depende de 0)
 - [x] 2. RED y GREEN: localizar `claude`, armar la orden y leer la respuesta, con muestras inventadas. (Depende de 1)
-- [ ] 3. RED y GREEN: tareas enlazadas en `daytasks`, sin duplicar. (Depende de 1)
-- [ ] 4. RED y GREEN: sondeo, botón, esperas tras fallo y exclusión en agentes. (Depende de 2 y 3)
-- [ ] 5. RED y GREEN: sección de la página e interruptor. (Depende de 4)
-- [ ] 6. Documentación, suite completa, instalar y probar en la sesión real. (Depende de 5)
+- [x] 3. RED y GREEN: tareas enlazadas en `daytasks`, sin duplicar. (Depende de 1)
+- [x] 4. RED y GREEN: sondeo, botón, esperas tras fallo y exclusión en agentes. (Depende de 2 y 3)
+- [x] 5. RED y GREEN: sección de la página e interruptor. (Depende de 4)
+- [x] 6. Documentación, suite completa, instalar y probar en la sesión real. (Depende de 5)
 
 ## Criterios de aceptación
 
@@ -96,7 +96,13 @@ Excluido: escribir en ClickUp, avisos de asignación, estado o comentarios, otro
 Token personal de ClickUp y su API: sin gastar cuota de Claude y más rápida, pero hay que crear y guardar un token.
 Las tareas 3 y 5 servirían igual si se cambia de idea.
 
+## Hallazgos al implementar
+
+- La primera consulta en frío puede salir sin la herramienta de ClickUp aunque el conector esté bien: `fetch` repite
+  una vez antes de decir que falta. Contra el servicio real, la primera falló a los 26,6 s y la segunda respondió en 8,6 s.
+- La demo aislada con `bwrap` abortaba en `getaddrinfo`: AppArmor niega ahí `connect(AF_UNSPEC)`. En una sesión normal
+  esa llamada funciona. La demo debe lanzarse con `--unshare-net`.
+
 ## Siguiente paso
 
-Tarea 3, cuando el usuario lo pida. `services/clickup.rs` está probado, pero nada lo usa aún: no está conectado a la
-isla ni instalado. `fetch` bloquea (llamar desde un hilo) y `exclude` debe conservarse entre consultas.
+Subir la rama, con el visto bueno del usuario.

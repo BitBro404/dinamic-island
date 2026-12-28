@@ -107,6 +107,7 @@ fn un_fallo_nunca_parece_cero_tareas() {
 
 #[test]
 fn corta_si_hay_herramientas_de_mas_y_repite_sin_ellas() {
+    let _e = en_serie();
     let d = dir("freno");
     let (bin, log) = (d.join("claude"), d.join("log"));
     // sin exclusiones anuncia una de más y se queda esperando: solo termina si la isla lo corta
@@ -134,6 +135,7 @@ fn corta_si_hay_herramientas_de_mas_y_repite_sin_ellas() {
 
 #[test]
 fn no_insiste_ni_espera_para_siempre() {
+    let _e = en_serie();
     let d = dir("tope");
     let (terco, lento) = (d.join("terco"), d.join("lento"));
     exe(&terco, &format!("#!/bin/sh\ncat >/dev/null\necho x >> {}\ncat <<'F'\n{}\nF\nexec sleep 30\n", d.join("log").display(), init(&[TOOL, "otra"])));
@@ -145,4 +147,70 @@ fn no_insiste_ni_espera_para_siempre() {
     assert!(t.elapsed() < Duration::from_secs(5));
     assert!(matches!(fetch(&d.join("no-existe"), &d, &mut Vec::new(), Duration::from_secs(1)), Err(Error::Failed(_))));
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn la_lista_se_guarda_y_los_fallos_espacian_las_consultas() {
+    let d = dir("lista");
+    let mut f = Feed::load(&d);
+    assert!(f.due(1000.0));
+    f.busy = true;
+    assert!(!f.due(1000.0), "una sola consulta a la vez");
+    let list = parse(&answer(&tasks(), false)).unwrap();
+    f.done(Ok(list.clone()), 1000.0);
+    assert!(!f.busy && f.error.is_none());
+    assert!(!f.due(1299.0) && f.due(1300.0));
+    // un fallo conserva la lista y espera 5, 10, 20, 40 y 60 min
+    let mut now = 1300.0;
+    for wait in [300.0, 600.0, 1200.0, 2400.0, 3600.0, 3600.0] {
+        f.done(Err(Error::Timeout), now);
+        assert!(!f.due(now + wait - 1.0) && f.due(now + wait), "{wait}");
+        now += wait;
+    }
+    assert_eq!((f.list.tasks.len(), f.at), (2, Some(1000.0)));
+    let file = d.join("clickup.json");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let f = Feed::load(&d);
+    assert_eq!((&f.list, f.at), (&list, Some(1000.0)));
+    fs::write(&file, "{roto").unwrap();
+    assert_eq!(Feed::load(&d).list, List::default());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn el_vencimiento_se_dice_en_palabras() {
+    let now = 1_798_459_200.0; // mediodía UTC
+    let d = |days: i64| due_text(now as i64 + days * 86_400, now);
+    assert_eq!(d(0), ("vence hoy".to_string(), Some("orange")));
+    assert_eq!(d(1), ("vence mañana".to_string(), None));
+    assert!(d(5).0.starts_with("vence el ") && d(5).1.is_none());
+    assert!(d(-2).0.starts_with("venció el ") && d(-2).1 == Some("red"));
+}
+
+#[test]
+fn si_el_conector_tarda_en_conectar_se_reintenta_una_vez() {
+    let _e = en_serie();
+    let d = dir("frio");
+    let bin = d.join("claude");
+    exe(
+        &bin,
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\necho x >> log\nif [ $(wc -l < log) = 1 ]; then cat <<'F'\n{}\nF\nelse cat <<'F'\n{}\n{}\nF\nfi\n",
+            init(&[]),
+            init(&[TOOL]),
+            answer(&tasks(), false)
+        ),
+    );
+    assert_eq!(fetch(&bin, &d, &mut Vec::new(), Duration::from_secs(10)).unwrap().tasks.len(), 2);
+    let nunca = d.join("nunca");
+    exe(&nunca, &format!("#!/bin/sh\ncat >/dev/null\necho x >> log2\ncat <<'F'\n{}\nF\n", init(&[])));
+    assert_eq!(fetch(&nunca, &d, &mut Vec::new(), Duration::from_secs(10)), Err(Error::NoConnector));
+    assert_eq!(fs::read_to_string(d.join("log2")).unwrap().lines().count(), 2);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Escribir un script mientras otra prueba lanza un proceso da «Text file busy»: las que ejecutan van en serie.
+fn en_serie() -> std::sync::MutexGuard<'static, ()> {
+    static UNA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    UNA.lock().unwrap_or_else(|e| e.into_inner())
 }

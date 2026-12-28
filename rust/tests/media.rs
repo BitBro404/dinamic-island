@@ -150,7 +150,7 @@ fn la_tarea_actual_es_burbuja_y_se_puede_apagar() {
     use isla_dinamica::pages::data::{DayInfo, DayRow};
     let mut core = CoreState::new();
     let row = DayRow { text: "Login".into(), secs: 4800.0, current: true, ..Default::default() };
-    core.services.tools.day = DayInfo { running: true, rows: vec![row] };
+    core.services.tools.day = DayInfo { running: true, rows: vec![row], ..Default::default() };
     let acts = activities(&core, 0.0, None);
     assert_eq!((acts[0].key.as_str(), acts[0].page.as_str(), acts[0].tip.as_str()), ("day", "day", "Login · 1:20:00"));
     core.services.tools.day.running = false;

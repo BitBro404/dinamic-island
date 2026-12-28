@@ -109,7 +109,7 @@ fn mi_dia_tiene_sus_botones() {
     use isla_dinamica::pages::data::{DayInfo, DayRow};
     let mut c = ctx();
     let t = |id: &str, text: &str, current: bool| DayRow { id: id.into(), text: text.into(), secs: 2700.0, current, ..Default::default() };
-    c.day = DayInfo { running: true, rows: vec![t("1", "Login", true), t("2", "Isla", false)] };
+    c.day = DayInfo { running: true, rows: vec![t("1", "Login", true), t("2", "Isla", false)], ..Default::default() };
     let p = Panel::new();
     p.go("day");
     p.render(&c);
@@ -130,6 +130,53 @@ fn mi_dia_tiene_sus_botones() {
     textos(p.root.upcast_ref(), &mut l2);
     assert!(l2.iter().any(|x| x == "en marcha · 45:01 hoy"), "{l2:?}");
     assert_eq!(b, b2);
+}
+
+fn visibles(w: &gtk::Widget, out: &mut Vec<String>) {
+    match w.downcast_ref::<gtk::Container>() {
+        _ if !w.is_visible() => {}
+        Some(c) => c.children().iter().for_each(|x| visibles(x, out)),
+        None => textos(w, out),
+    }
+}
+
+/// ClickUp dentro de «Mi día»: sin la función no aparece; con ella, sus tareas se pueden empezar y abrir.
+fn clickup_en_mi_dia() {
+    use isla_dinamica::pages::data::{ClickRow, ClickupInfo};
+    let mut c = ctx();
+    let p = Panel::new();
+    p.root.show_all(); // como hace la ventana
+    p.go("day");
+    p.render(&c);
+    let ver = |p: &Panel| {
+        let (mut b, mut l) = (Vec::new(), Vec::new());
+        p.root.visible_child().iter().for_each(|w| {
+            botones(w, &mut b);
+            visibles(w, &mut l);
+        });
+        (b, l)
+    };
+    assert!(!ver(&p).1.iter().any(|x| x == "CLICKUP"));
+    let row = ClickRow { id: "abc1".into(), name: "Portada".into(), sub: "en curso · Web · vence hoy".into(), accent: Some("orange"), url: Some("https://app.clickup.com/t/abc1".into()) };
+    c.day.clickup = Some(ClickupInfo { rows: vec![row], note: "hace 3 min".into(), ..Default::default() });
+    p.render(&c);
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        n.borrow_mut().push(match c {
+            Cmd::ClickupStart(id) => id,
+            Cmd::ClickupSync => "sync".into(),
+            _ => "otra".into(),
+        })
+    });
+    let (b, l) = ver(&p);
+    for t in ["CLICKUP", "hace 3 min", "Portada", "en curso · Web · vence hoy"] {
+        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    }
+    let clic = |tip: &str| b.iter().find(|x| x.tooltip_text().is_some_and(|t| t == tip)).unwrap_or_else(|| panic!("{tip}")).clicked();
+    clic("Empezar");
+    clic("Sincronizar ClickUp");
+    assert_eq!(*sent.borrow(), ["abc1", "sync"]);
 }
 
 /// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.
@@ -371,6 +418,7 @@ fn main() {
         ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
         ("mi_dia_tiene_sus_botones", mi_dia_tiene_sus_botones),
         ("agentes_se_entienden", agentes_se_entienden),
+        ("clickup_en_mi_dia", clickup_en_mi_dia),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),

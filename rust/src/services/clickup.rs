@@ -2,7 +2,9 @@
 //!
 //! Se usa la respuesta literal de la herramienta, nunca lo que Claude redacte: así no puede inventar tareas.
 
+use crate::identity::private::{private_dir, write_private};
 use crate::services::exec::SAFE_PATH;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +19,7 @@ pub const TOOL: &str = "mcp__claude_ai_ClickUp__clickup_filter_tasks";
 const PROMPT: &str = "Call the ClickUp filter tasks tool exactly once with assignees [\"me\"], \
 fields [\"status\",\"priority\",\"due_date\",\"date_updated\",\"list\"], order_by \"updated\". Then reply only: ok";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
     pub name: String,
@@ -29,7 +31,7 @@ pub struct Task {
     pub due: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct List {
     pub tasks: Vec<Task>,
     /// Hay más de las que caben en una respuesta (unas 100).
@@ -44,6 +46,93 @@ pub enum Error {
     NoConnector,
     Timeout,
     Failed(String),
+}
+
+impl Error {
+    pub fn text(&self) -> String {
+        match self {
+            Error::NoLogin => "Claude no tiene sesión: ejecuta «claude auth login»".into(),
+            Error::NoConnector => "Conecta ClickUp en claude.ai, en Conectores".into(),
+            Error::Timeout => "Claude no respondió a tiempo".into(),
+            Error::Failed(why) => why.clone(),
+        }
+    }
+}
+
+pub const FILE: &str = "clickup.json";
+const EVERY: f64 = 300.0;
+const MAX_WAIT: f64 = 3600.0;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    list: List,
+    at: Option<f64>,
+    exclude: Vec<String>,
+}
+
+/// La última lista leída, cuándo toca la siguiente y qué falló.
+pub struct Feed {
+    pub list: List,
+    pub at: Option<f64>,
+    pub error: Option<Error>,
+    pub busy: bool,
+    /// Herramientas que hay que quitarle a Claude; se guarda para no gastar de más al arrancar.
+    pub exclude: Vec<String>,
+    fails: u32,
+    next: f64,
+    path: PathBuf,
+}
+
+impl Feed {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join(FILE);
+        // es solo una copia: si está dañada, la siguiente consulta la repone
+        let s: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self { list: s.list, at: s.at, error: None, busy: false, exclude: s.exclude, fails: 0, next: 0.0, path }
+    }
+
+    pub fn due(&self, now: f64) -> bool {
+        !self.busy && now >= self.next
+    }
+
+    /// Un fallo conserva la lista y duplica la espera, hasta una hora.
+    pub fn done(&mut self, r: Result<List, Error>, now: f64) {
+        self.busy = false;
+        match r {
+            Ok(list) => {
+                (self.list, self.at, self.error, self.fails) = (list, Some(now), None, 0);
+                self.next = now + EVERY;
+                let data = Saved { list: self.list.clone(), at: self.at, exclude: self.exclude.clone() };
+                let saved = self.path.parent().map_or(Ok(()), private_dir).and_then(|()| {
+                    write_private(&self.path, &serde_json::to_vec(&data).map_err(std::io::Error::other)?)
+                });
+                if let Err(e) = saved {
+                    eprintln!("clickup: no se pudo guardar: {e}");
+                }
+            }
+            Err(e) => {
+                self.next = now + (EVERY * f64::from(1u32 << self.fails.min(4))).min(MAX_WAIT);
+                self.fails += 1;
+                self.error = Some(e);
+            }
+        }
+    }
+}
+
+/// («vence hoy», color) de un vencimiento.
+pub fn due_text(due: i64, now: f64) -> (String, Option<&'static str>) {
+    use crate::services::daytasks::day;
+    let (d, today) = (day(due as f64), day(now)); // AAAA-MM-DD se compara como texto
+    let date = crate::fmt::fecha_corta(due as f64);
+    if d < today {
+        (format!("venció el {date}"), Some("red"))
+    } else if d == today {
+        ("vence hoy".into(), Some("orange"))
+    } else if d == day(now + 86_400.0) {
+        ("vence mañana".into(), None)
+    } else {
+        (format!("vence el {date}"), None)
+    }
 }
 
 /// El `claude` del PATH o, si no hay, la versión más nueva que trae la app de escritorio.
@@ -193,12 +282,20 @@ fn run(bin: &Path, cwd: &Path, exclude: &[String], limit: Duration) -> Result<Ru
 
 /// Consulta una vez; bloquea hasta `limit` por intento, así que se llama desde un hilo. Cargar las herramientas
 /// de todos los conectores multiplica el gasto: si aparece alguna de más, corta, la recuerda en `exclude` y repite.
+/// También repite una vez si falta la de ClickUp: en frío, el conector puede tardar en conectar.
 pub fn fetch(bin: &Path, cwd: &Path, exclude: &mut Vec<String>, limit: Duration) -> Result<List, Error> {
-    for _ in 0..2 {
+    let (mut cut, mut cold) = (false, false);
+    loop {
         match run(bin, cwd, exclude, limit)? {
-            Run::Done(out) => return parse(&out),
-            Run::Extra(tools) => exclude.extend(tools),
+            Run::Done(out) => match parse(&out) {
+                Err(Error::NoConnector) if !cold => cold = true,
+                r => return r,
+            },
+            Run::Extra(_) if cut => return Err(Error::Failed("Claude carga herramientas de más".into())),
+            Run::Extra(tools) => {
+                cut = true;
+                exclude.extend(tools);
+            }
         }
     }
-    Err(Error::Failed("Claude carga herramientas de más".into()))
 }
