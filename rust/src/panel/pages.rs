@@ -1474,6 +1474,7 @@ struct DayView {
     cmd: OnCmd,
     entry: gtk::Entry,
     list: List<DayInfo>,
+    subs: RefCell<Vec<Label>>,
 }
 
 impl DayView {
@@ -1494,7 +1495,7 @@ impl DayView {
         frame.add(&entry);
         let list = List::new(2);
         frame.add(&scroller(&list.area, 300));
-        Self { frame, cmd: cmd.clone(), entry, list }
+        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default() }
     }
 }
 
@@ -1507,19 +1508,14 @@ impl View for DayView {
     }
 
     fn render(&self, c: &LiveCtx) {
-        self.list.fill(c.day.clone(), |d, add| {
+        // el tiempo cambia cada segundo: se actualiza en su sitio y la lista solo se rehace si cambia lo demás
+        let mut still = c.day.clone();
+        still.rows.iter_mut().for_each(|t| t.secs = 0.0);
+        let subs = &self.subs;
+        self.list.fill(still, |d, add| {
+            subs.borrow_mut().clear();
             for t in &d.rows {
                 let on = t.current && d.running;
-                let state = match (t.done, t.current, on) {
-                    (true, ..) => "hecha",
-                    (_, _, true) => "en marcha",
-                    (_, true, _) => "en pausa",
-                    _ => "pendiente",
-                };
-                let mut sub = format!("{state} · {} hoy", crate::services::daytasks::fmt_dur(t.secs));
-                if !t.place.is_empty() {
-                    sub.push_str(&format!(" · {}", t.place));
-                }
                 let ctl = gtk::Box::new(Orientation::Horizontal, 2);
                 let put = |icon: &str, tip: &str, cmd: Cmd| ctl.pack_start(&icon_button(icon, tip, &self.cmd, cmd), false, false, 0);
                 if on {
@@ -1532,12 +1528,29 @@ impl View for DayView {
                 }
                 put("edit-delete-symbolic", "Borrar", Cmd::DayDel(t.id.clone()));
                 let accent = t.current.then_some(if on { "green" } else { "orange" });
-                add(row("document-edit-symbolic", &t.text, &sub, accent, None, Some(ctl.upcast_ref())).upcast_ref());
+                let r = row("document-edit-symbolic", &t.text, "", accent, None, Some(ctl.upcast_ref()));
+                subs.borrow_mut().extend(find_dim(r.upcast_ref()));
+                add(r.upcast_ref());
             }
             if d.rows.is_empty() {
                 add(&empty("Aún no tienes tareas hoy"));
             }
         });
+        for (l, t) in self.subs.borrow().iter().zip(&c.day.rows) {
+            let state = match (t.done, t.current, c.day.running) {
+                (true, ..) => "hecha",
+                (_, true, true) => "en marcha",
+                (_, true, _) => "en pausa",
+                _ => "pendiente",
+            };
+            let mut sub = format!("{state} · {} hoy", crate::fmt::fmt_secs(t.secs));
+            if !t.place.is_empty() {
+                sub.push_str(&format!(" · {}", t.place));
+            }
+            if l.text() != sub {
+                l.set_text(&sub);
+            }
+        }
     }
 }
 
@@ -1863,34 +1876,53 @@ pub fn dev(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
 
 use crate::services::agents::{self as ag, AgentsData};
 
+/// Lo que se enseña de un agente.
+#[derive(PartialEq)]
+struct AgentBlock {
+    icon: &'static str,
+    name: &'static str,
+    running: bool,
+    limits: Vec<(String, Option<String>, Option<f64>)>,
+    note: Option<String>,
+    tokens: Vec<String>,
+}
+
 struct AgentsView {
     frame: Frame,
     cmd: OnCmd,
-    run: Label,
-    usage: List<(Vec<(String, String, String)>, bool)>,
-    quota: List<Vec<(String, Option<String>, Option<f64>, bool)>>,
+    list: List<(Vec<AgentBlock>, bool)>,
     foot: Label,
 }
+
+const AGENTS_HELP: [(&str, &str); 4] = [
+    ("Tokens", "Son los trozos de texto que lee y escribe el agente; una palabra suele ocupar uno o dos. «Enviado» es lo nuevo que recibe, «respuesta» lo que escribe y «caché» la conversación que se vuelve a leer en cada turno. Por eso la caché es casi siempre la cifra más alta."),
+    ("Límite", "Es el porcentaje de tu plan que ya usaste, según el propio servicio. Al llegar al 100 % toca esperar al reinicio."),
+    ("Por qué no coinciden", "Los tokens se cuentan solo en este equipo. El límite suma todo lo que usas con tu cuenta, y cada modelo y tipo de token pesa distinto."),
+    ("De dónde sale", "Los tokens se leen cada 5 min de los archivos que cada agente guarda aquí. El límite se pide al servicio cada 5 min con un agente en marcha y cada 30 si no. ↻ actualiza todo al momento."),
+];
 
 impl AgentsView {
     fn new(cmd: &OnCmd) -> Self {
         let refresh = icon_button("view-refresh-symbolic", "Refrescar consumo", cmd, Cmd::AgentsRefresh);
         let frame = Frame::new(cmd, "Agentes", "home", Some(refresh.upcast_ref()));
-        let run = label("", Some("small"));
-        run.set_line_wrap(true);
-        frame.add(&run);
-        let body = vbox(8);
-        body.pack_start(&label("CONSUMO", Some("section")), false, false, 0);
-        let usage = List::new(2);
-        body.pack_start(&usage.area, false, false, 0);
-        body.pack_start(&label("CUOTA", Some("section")), false, false, 0);
-        let quota = List::new(6);
-        body.pack_start(&quota.area, false, false, 0);
+        let body = vbox(12);
+        body.set_margin_end(12); // sitio para la barra de desplazamiento
+        let list = List::new(14);
+        body.pack_start(&list.area, false, false, 0);
+        let help = vbox(6);
+        help.set_margin_top(6);
+        for (title, text) in AGENTS_HELP {
+            help.pack_start(&plain(title, "small"), false, false, 0);
+            info(&help, text);
+        }
+        let how = gtk::Expander::new(None);
+        how.set_label_widget(Some(&plain("¿Cómo funciona?", "small")));
+        how.add(&help);
+        body.pack_start(&how, false, false, 0);
         frame.add(&scroller(&body, 420));
         let foot = label("", Some("dim small"));
-        foot.set_line_wrap(true);
         frame.add(&foot);
-        Self { frame, cmd: cmd.clone(), run, usage, quota, foot }
+        Self { frame, cmd: cmd.clone(), list, foot }
     }
 }
 
@@ -1922,80 +1954,85 @@ impl View for AgentsView {
 
     fn render(&self, c: &LiveCtx) {
         let d = &c.agents;
-        let names: Vec<&str> = c.agents_running.iter().map(|k| ag::name_of(k).0).collect();
-        self.run.set_text(&if names.is_empty() {
-            "Ningún agente en marcha".to_string()
-        } else {
-            format!("En marcha: {}", names.join(", "))
-        });
-        let rows: Vec<_> = AG_TOOLS
+        let mut blocks: Vec<_> = AG_TOOLS
             .iter()
-            // Claude se mide por su cuota del plan (abajo), no por tokens
-            .filter(|(key, _)| *key != "claude")
-            .filter_map(|(key, name)| {
-                let u = usage_of(d, key)?;
-                let title = format!(
-                    "{name} · hoy {} · 7 días {} · 30 días {}",
-                    ag::fmt_tokens(u.tokens),
-                    ag::fmt_tokens(u.week),
-                    ag::fmt_tokens(u.month)
-                );
-                let sub = if u.tokens > 0 { ag::usage_sub(u) } else { "Sin uso hoy".into() };
-                Some((ag::name_of(key).1.to_string(), title, sub))
+            .filter_map(|&(key, name)| {
+                let (lims, usage) = (d.limits(key), usage_of(d, key).filter(|u| u.month > 0));
+                let running = c.agents_running.contains(&key);
+                if lims.is_empty() && usage.is_none() && !running {
+                    return None;
+                }
+                let stale = d.claude_as_of.filter(|t| key == "claude" && !lims.is_empty() && c.now - t > 3600.0);
+                let note = match stale {
+                    Some(t) => Some(format!("Límite leído {}: abre Claude Code para renovarlo", ag::ago_text(t, c.now))),
+                    None => lims.is_empty().then(|| format!("Límite sin dato: {}", no_quota(key))),
+                };
+                let tokens = usage.map_or(Vec::new(), |u| {
+                    let [day, week, month] = [u.tokens, u.week, u.month].map(ag::fmt_tokens);
+                    vec![
+                        format!("Hoy {day} · 7 días {week} · 30 días {month}"),
+                        if u.tokens > 0 { format!("De hoy: {}", ag::usage_sub(u)) } else { "Sin uso hoy".into() },
+                    ]
+                });
+                let limits = lims.iter().map(|l| ag::quota_lines(l, c.now, c.clock24)).collect();
+                Some(AgentBlock { icon: ag::name_of(key).1, name, running, limits, note, tokens })
             })
             .collect();
-        self.usage.fill((rows, d.updated.is_some()), |(rows, read), add| {
-            for (icon, title, sub) in rows {
-                add(row(icon, title, sub, None, None, None).upcast_ref());
-            }
-            if rows.is_empty() {
-                add(&empty(if *read { "Sin consumo de Codex ni OpenCode" } else { "Leyendo…" }));
-            }
-        });
-        let mut lines = Vec::new();
-        for (key, name) in AG_TOOLS {
-            let lims = d.limits(key);
-            for l in lims {
-                let (title, sub, left) = ag::quota_lines(l, c.now, c.clock24);
-                lines.push((format!("{name} · {title}"), sub, left, false));
-            }
-            if lims.is_empty() && (c.agents_running.contains(&key) || usage_of(d, key).is_some()) {
-                lines.push((format!("{name}: sin dato; {}", no_quota(key)), None, None, true));
-            }
+        // los que solo se detectan (Cursor, Gemini, VS Code)
+        for key in c.agents_running.iter().filter(|k| AG_TOOLS.iter().all(|(t, _)| t != *k)) {
+            let (name, icon) = ag::name_of(key);
+            let note = Some("Solo se detecta: no publica su consumo".into());
+            blocks.push(AgentBlock { icon, name, running: true, limits: Vec::new(), note, tokens: Vec::new() });
         }
-        if let Some(t) = d.claude_as_of.filter(|t| !d.claude_limits.is_empty() && c.now - t > 3600.0) {
-            let txt = format!(
-                "Cuota de Claude leída {}: su sesión caducó; abre Claude Code para renovarla",
-                ag::ago_text(t, c.now)
-            );
-            lines.push((txt, None, None, true));
-        }
-        self.quota.fill(lines, |lines, add| {
-            for (title, sub, left, dim) in lines {
-                let b = vbox(3);
-                let t = label(title, Some(if *dim { "dim small" } else { "small" }));
-                t.set_line_wrap(true);
-                b.pack_start(&t, false, false, 0);
-                if let Some(left) = left {
-                    let bar = gtk::LevelBar::for_interval(0.0, 100.0);
-                    bar.set_value(*left);
-                    bar.add_offset_value("low", 10.0);
-                    bar.add_offset_value("high", 30.0);
-                    bar.add_offset_value("full", 100.0);
-                    b.pack_start(&bar, false, false, 0);
+        self.list.fill((blocks, d.updated.is_some()), |(blocks, read), add| {
+            for a in blocks {
+                let b = vbox(4);
+                let pair = |left: &Label, right: &str, accent: Option<&str>| {
+                    let line = gtk::Box::new(Orientation::Horizontal, 8);
+                    line.pack_start(left, true, true, 0);
+                    let r = plain(right, "small");
+                    set_accent(&r, accent);
+                    line.pack_end(&r, false, false, 0);
+                    line
+                };
+                let head = gtk::Box::new(Orientation::Horizontal, 8);
+                head.pack_start(&icon_image(a.icon, 20), false, false, 0);
+                let state = if a.running { ("en marcha", Some("green")) } else { ("cerrado", None) };
+                head.pack_start(&pair(&label(a.name, Some("subtitle")), state.0, state.1), true, true, 0);
+                b.pack_start(&head, false, false, 0);
+                for (name, sub, used) in &a.limits {
+                    let hot = used.is_some_and(|u| u >= ag::WARN_AT);
+                    let right = used.map_or("sin dato".into(), |u| format!("usado {u:.0} %"));
+                    b.pack_start(&pair(&plain(name, "small"), &right, hot.then_some("orange")), false, false, 0);
+                    if let Some(u) = used {
+                        let bar = gtk::LevelBar::for_interval(0.0, 100.0);
+                        bar.set_value(u.clamp(0.0, 100.0));
+                        if hot {
+                            bar.style_context().add_class("hot");
+                        }
+                        b.pack_start(&bar, false, false, 0);
+                    }
+                    if let Some(s) = sub {
+                        info(&b, s);
+                    }
                 }
-                if let Some(s) = sub {
-                    b.pack_start(&label(s, Some("dim small")), false, false, 0);
+                if let Some(n) = &a.note {
+                    info(&b, n);
+                }
+                if let Some((total, split)) = a.tokens.split_first() {
+                    let t = plain("Tokens en este equipo", "small");
+                    t.set_xalign(0.0);
+                    b.pack_start(&t, false, false, 0);
+                    info(&b, total);
+                    split.iter().for_each(|x| info(&b, x));
                 }
                 add(b.upcast_ref());
             }
-            if lines.is_empty() {
-                add(&empty("Sin datos de cuota"));
+            if blocks.is_empty() {
+                add(&empty(if *read { "Sin consumo de Claude, Codex ni OpenCode" } else { "Leyendo…" }));
             }
         });
-        self.foot.set_text(&d.updated.map_or(String::new(), |t| {
-            format!("Actualizado {} · cuota cada 5 min con un agente en marcha, cada 30 si no", hm(t, c.clock24))
-        }));
+        self.foot.set_text(&d.updated.map_or(String::new(), |t| format!("Actualizado a las {}", hm(t, c.clock24))));
     }
 }
 

@@ -66,7 +66,7 @@ fn cuotas_de_claude_codex_y_openrouter() {
     assert_eq!(c.len(), 2);
     assert_eq!((c[0].used_percent, c[0].window_minutes), (42.0, 300));
     assert!(c[0].resets_at.is_some());
-    assert_eq!(c[1].name.as_deref(), Some("semanal Opus"));
+    assert_eq!(c[1].name.as_deref(), Some("Semanal Opus"));
     let x = parse_codex(&json!({"rate_limit": {"primary_window": {"used_percent": 81, "limit_window_seconds": 18000, "reset_at": 9e9}}}));
     assert_eq!((x[0].used_percent, x[0].window_minutes), (81.0, 300));
     let o = parse_openrouter(&json!({"data": {"free_model_daily_requests": {"used": 5, "limit": 50}, "limit": 10, "usage": 2.5}}), 0.0);
@@ -122,13 +122,19 @@ fn espera_al_terminar_y_al_preguntar() {
 #[test]
 fn textos_de_la_pagina() {
     let u = Usage { input: 15_000, output: 286_000, cache: 146_000_000, model: Some("opus".into()), ..Default::default() };
-    assert_eq!(usage_sub(&u), "entrada 15 k · salida 286 k · caché 146,0 M · opus");
+    assert_eq!(usage_sub(&u), "enviado 15 k · respuesta 286 k · caché 146,0 M · opus");
     let l = Limit { used_percent: 40.0, window_minutes: 300, detail: Some("x".into()), ..Default::default() };
-    let (t, sub, left) = quota_lines(&l, 0.0, true);
-    assert_eq!((t.as_str(), sub.as_deref(), left), ("5 h: usado 40 %, queda 60 %", Some("x"), Some(60.0)));
-    let l = Limit { used_percent: 40.0, window_minutes: 10080, resets_at: Some(2.0 * 86400.0 - 1.0), ..Default::default() };
-    assert_eq!(quota_lines(&l, 0.0, true).1.as_deref(), Some("Para hoy ≈ 30 % (lo que queda repartido en 2 días)"));
-    assert!(quota_lines(&l, 3.0 * 86400.0, true).0.contains("se reinició"));
+    assert_eq!(quota_lines(&l, 0.0, true), ("Sesión de 5 h".into(), Some("x".into()), Some(40.0)));
+    let now = 1_800_000_000.0;
+    let l = Limit { used_percent: 40.0, window_minutes: 300, resets_at: Some(now + 7800.0), ..Default::default() };
+    let sub = quota_lines(&l, now, true).1.unwrap();
+    assert!(sub.starts_with("Se reinicia ") && sub.ends_with(", en 2 h 10 min"), "{sub}");
+    let l = Limit { window_minutes: 10080, resets_at: Some(now + 2.0 * 86400.0 - 1.0), ..l };
+    let (t, sub, _) = quota_lines(&l, now, true);
+    assert_eq!(t, "Semanal");
+    assert!(sub.unwrap().ends_with("\nPara que te alcance: hasta 30 % al día"));
+    let (_, sub, used) = quota_lines(&l, now + 3.0 * 86400.0, true);
+    assert!(used.is_none() && sub.unwrap().starts_with("Se reinició "));
     assert_eq!(ago_text(0.0, 7200.0), "hace 2 h");
 }
 

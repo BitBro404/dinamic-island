@@ -121,7 +121,38 @@ fn mi_dia_tiene_sus_botones() {
     }
     let mut l = Vec::new();
     textos(p.root.upcast_ref(), &mut l);
-    assert!(l.iter().any(|x| x == "en marcha · 45 min hoy"), "{l:?}");
+    assert!(l.iter().any(|x| x == "en marcha · 45:00 hoy"), "{l:?}");
+    // el segundero cambia el texto en su sitio: rehacer la fila perdería un clic a medias
+    c.day.rows[0].secs += 1.0;
+    p.render(&c);
+    let (mut b2, mut l2) = (Vec::new(), Vec::new());
+    botones(p.root.upcast_ref(), &mut b2);
+    textos(p.root.upcast_ref(), &mut l2);
+    assert!(l2.iter().any(|x| x == "en marcha · 45:01 hoy"), "{l2:?}");
+    assert_eq!(b, b2);
+}
+
+/// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.
+fn agentes_se_entienden() {
+    use isla_dinamica::services::agents::{AgentsData, Limit, Usage};
+    let mut c = ctx();
+    let u = Usage { tokens: 1_201_000, input: 15_000, output: 286_000, cache: 900_000, week: 8_400_000, month: 31_000_000, ..Default::default() };
+    let l = Limit { used_percent: 42.0, window_minutes: 300, resets_at: Some(c.now + 7800.0), ..Default::default() };
+    c.agents = AgentsData { claude: Some(u), claude_limits: vec![l], updated: Some(c.now), ..Default::default() };
+    c.agents_running = vec!["claude"];
+    let p = Panel::new();
+    p.go("agents");
+    p.render(&c);
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    for t in [
+        "Claude Code", "en marcha", "Sesión de 5 h", "usado 42 %",
+        "Hoy 1,2 M · 7 días 8,4 M · 30 días 31,0 M",
+        "De hoy: enviado 15 k · respuesta 286 k · caché 900 k",
+    ] {
+        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    }
+    assert!(!l.iter().any(|x| x == "Codex"), "sin datos ni en marcha no se muestra");
 }
 
 /// Apagar pide un segundo clic, y cambiar de página lo cancela.
@@ -339,6 +370,7 @@ fn main() {
         ),
         ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
         ("mi_dia_tiene_sus_botones", mi_dia_tiene_sus_botones),
+        ("agentes_se_entienden", agentes_se_entienden),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),

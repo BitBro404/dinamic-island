@@ -521,7 +521,7 @@ pub fn parse_claude(body: &Value) -> Vec<Limit> {
             let pct = w.get("utilization_precise").or(w.get("utilization"))?.as_f64()?;
             let name = key
                 .strip_prefix("seven_day_")
-                .map(|m| format!("semanal {}{}", m[..1].to_uppercase(), &m[1..]));
+                .map(|m| format!("Semanal {}{}", m[..1].to_uppercase(), &m[1..]));
             Some(Limit {
                 used_percent: pct,
                 window_minutes: *minutes,
@@ -905,11 +905,11 @@ impl Wait {
     }
 }
 
-/// «entrada 15 k · salida 286 k · caché 146,0 M · modelo».
+/// «enviado 15 k · respuesta 286 k · caché 146,0 M · modelo».
 pub fn usage_sub(u: &Usage) -> String {
     let mut parts = vec![
-        format!("entrada {}", fmt_tokens(u.input)),
-        format!("salida {}", fmt_tokens(u.output)),
+        format!("enviado {}", fmt_tokens(u.input)),
+        format!("respuesta {}", fmt_tokens(u.output)),
         format!("caché {}", fmt_tokens(u.cache)),
     ];
     if u.cost > 0.0 {
@@ -921,43 +921,53 @@ pub fn usage_sub(u: &Usage) -> String {
 
 fn window_name(minutes: i64) -> String {
     match minutes {
-        0 => "saldo".into(),
-        300 => "5 h".into(),
-        1440 => "diaria".into(),
-        10080 => "semanal".into(),
-        43200 => "mensual".into(),
+        0 => "Saldo".into(),
+        1440 => "Diario".into(),
+        10080 => "Semanal".into(),
+        43200 => "Mensual".into(),
         m if m % 1440 == 0 => format!("{} día{}", m / 1440, if m == 1440 { "" } else { "s" }),
-        m if m % 60 == 0 => format!("{} h", m / 60),
+        m if m % 60 == 0 => format!("Sesión de {} h", m / 60),
         m => format!("{m} min"),
     }
 }
 
 const MESES: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 
-fn when(ts: f64, h24: bool) -> String {
+/// «a las 15:00» si es hoy; si no, «el 30 dic a las 15:00».
+fn when(ts: f64, now: f64, h24: bool) -> String {
+    let hour = crate::fmt::hm(ts, h24);
+    if day_of(ts) == day_of(now) {
+        return format!("a las {hour}");
+    }
     let d = DateTime::from_unix_local(ts as i64).ok();
     let (day, mon) = d.map_or((0, 1), |d| (d.day_of_month(), d.month()));
-    format!("{day} {} {}", MESES[(mon - 1).clamp(0, 11) as usize], crate::fmt::hm(ts, h24))
+    format!("el {day} {} a las {hour}", MESES[(mon - 1).clamp(0, 11) as usize])
 }
 
-/// (título, detalle, % que queda) de una cuota, como `quota_lines` de `pages/agents.py`.
+/// «en 2 h 10 min»; a partir de dos días, «en 3 días».
+fn within(secs: f64) -> String {
+    match (secs / 86400.0).round() as i64 {
+        d if secs >= 2.0 * 86400.0 => format!("en {d} días"),
+        _ => format!("en {}", crate::services::daytasks::fmt_dur(secs)),
+    }
+}
+
+/// (nombre, detalle, % usado) de un límite; sin % si ya se reinició y no hay dato nuevo.
 pub fn quota_lines(l: &Limit, now: f64, h24: bool) -> (String, Option<String>, Option<f64>) {
-    let (left, expired, per_day, days) = remaining(l, now);
+    let (_, expired, per_day, days) = remaining(l, now);
     let name = l.name.clone().unwrap_or_else(|| window_name(l.window_minutes));
     if expired {
-        let at = when(l.resets_at.unwrap_or(now), h24);
-        return (format!("{name}: se reinició el {at}"), Some("Sin dato nuevo desde entonces".into()), None);
+        let at = when(l.resets_at.unwrap_or(now), now, h24);
+        return (name, Some(format!("Se reinició {at}; aún no hay dato nuevo")), None);
     }
-    let mut title = format!("{name}: usado {:.0} %, queda {left:.0} %", 100.0 - left);
+    let mut sub: Vec<String> = l.detail.clone().into_iter().collect();
     if let Some(r) = l.resets_at {
-        title.push_str(&format!(" · se reinicia el {}", when(r, h24)));
+        sub.push(format!("Se reinicia {}, {}", when(r, now, h24), within(r - now)));
     }
-    let sub = match (per_day, days) {
-        (Some(p), Some(d)) if d > 1 => Some(format!("Para hoy ≈ {p:.0} % (lo que queda repartido en {d} días)")),
-        (Some(p), _) => Some(format!("Para hoy ≈ {p:.0} % (último día)")),
-        _ => l.detail.clone(),
-    };
-    (title, sub, Some(left))
+    if let (Some(p), Some(2..)) = (per_day, days) {
+        sub.push(format!("Para que te alcance: hasta {p:.0} % al día"));
+    }
+    (name, (!sub.is_empty()).then(|| sub.join("\n")), Some(l.used_percent))
 }
 
 pub fn ago_text(ts: f64, now: f64) -> String {

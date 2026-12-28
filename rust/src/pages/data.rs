@@ -315,7 +315,7 @@ pub struct OpsInfo {
     pub hint: String,
 }
 
-/// Una tarea de «Mi día». `secs` es lo de hoy, en minutos enteros: así solo se repinta una vez por minuto.
+/// Una tarea de «Mi día». `secs` es lo de hoy, en segundos enteros.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DayRow {
     pub id: String,

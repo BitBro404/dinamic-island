@@ -1863,7 +1863,7 @@ impl Runtime {
             id: t.id.clone(),
             text: t.text.clone(),
             place: daytasks::place(t),
-            secs: (t.secs_on(&today) / 60.0).floor() * 60.0,
+            secs: t.secs_on(&today).floor(),
             done: t.done_at.is_some(),
             current: Some(&t.id) == current,
         };

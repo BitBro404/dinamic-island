@@ -152,9 +152,9 @@ fn la_tarea_actual_es_burbuja_y_se_puede_apagar() {
     let row = DayRow { text: "Login".into(), secs: 4800.0, current: true, ..Default::default() };
     core.services.tools.day = DayInfo { running: true, rows: vec![row] };
     let acts = activities(&core, 0.0, None);
-    assert_eq!((acts[0].key.as_str(), acts[0].page.as_str(), acts[0].tip.as_str()), ("day", "day", "Login · 1 h 20 min"));
+    assert_eq!((acts[0].key.as_str(), acts[0].page.as_str(), acts[0].tip.as_str()), ("day", "day", "Login · 1:20:00"));
     core.services.tools.day.running = false;
-    assert_eq!(activities(&core, 0.0, None)[0].tip, "Login · 1 h 20 min · en pausa");
+    assert_eq!(activities(&core, 0.0, None)[0].tip, "Login · 1:20:00 · en pausa");
     core.services.tools.day.rows[0].current = false;
     assert!(activities(&core, 0.0, None).is_empty());
     core.services.tools.day.rows[0].current = true;

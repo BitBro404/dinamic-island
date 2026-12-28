@@ -55,6 +55,7 @@ button.big.confirm { background: #ff453a; }
          font-size: 10px; font-weight: 700; padding: 0 3px; }
 levelbar trough { min-height: 4px; border: none; border-radius: 2px; background: rgba(255,255,255,0.18); padding: 0; }
 levelbar block.filled { border: none; border-radius: 2px; background: #f5f5f7; }
+levelbar.hot block.filled { background: #ff9f0a; }
 levelbar block.empty { border: none; background: transparent; }
 scale trough { min-height: 6px; border-radius: 3px; background: rgba(255,255,255,0.18); border: none; }
 scale highlight { background: #f5f5f7; border-radius: 3px; border: none; }

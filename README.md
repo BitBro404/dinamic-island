@@ -6,7 +6,7 @@ pasando y se abre en un panel con ajustes rápidos al pasar el ratón.
 [![CI](https://github.com/BitBro404/dinamic-island/actions/workflows/ci.yml/badge.svg)](https://github.com/BitBro404/dinamic-island/actions/workflows/ci.yml)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-![La píldora muestra la hora y la música, recibe un aviso, se abre en el panel y pone en marcha una tarea en «Mi día»](docs/imagenes/demo.gif)
+![La píldora muestra la hora y la música, recibe un aviso, se abre en el panel, pone en marcha una tarea en «Mi día» y enseña el uso de los agentes](docs/imagenes/demo.gif)
 
 Hecha en Rust con GTK 3: un solo binario de unos 3,5 MB. Funciona en Wayland (con `layer-shell`) y en X11.
 
