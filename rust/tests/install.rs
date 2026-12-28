@@ -36,7 +36,7 @@ fn packages_son_los_mismos_que_el_oraculo() {
         "slurp",
         "wf-recorder",
         "wireplumber",
-        "pactl",
+        "pulseaudio-utils",
         "gir1.2-gtklayershell-0.1",
         "budgie-control-center",
     ]
@@ -45,7 +45,7 @@ fn packages_son_los_mismos_que_el_oraculo() {
     .collect();
     assert_eq!(base, esperado);
     let x11 = packages("apt", "xfce", "x11");
-    assert!(x11.contains(&"xset".to_string()));
+    assert!(x11.contains(&"x11-xserver-utils".to_string()));
     assert!(x11.contains(&"xfce4-settings-manager".to_string()));
     assert!(!x11.contains(&"gir1.2-gtklayershell-0.1".to_string()));
     assert_eq!(packages("dnf", "gnome", "wayland")[0], "python3-gobject");
@@ -96,8 +96,8 @@ fn deps_plan_y_command_son_byte_a_byte_el_oraculo() {
     assert_eq!(
         plan,
         "Gestor: apt · Escritorio: Budgie · Wayland\n\
-         Paquetes: python3-gi gir1.2-gtk-3.0 python3-dbus wl-clipboard grim slurp wf-recorder wireplumber pactl gir1.2-gtklayershell-0.1 budgie-control-center\n\
-         Orden: sudo apt install -y python3-gi gir1.2-gtk-3.0 python3-dbus wl-clipboard grim slurp wf-recorder wireplumber pactl gir1.2-gtklayershell-0.1 budgie-control-center\n"
+         Paquetes: python3-gi gir1.2-gtk-3.0 python3-dbus wl-clipboard grim slurp wf-recorder wireplumber pulseaudio-utils gir1.2-gtklayershell-0.1 budgie-control-center\n\
+         Orden: sudo apt install -y python3-gi gir1.2-gtk-3.0 python3-dbus wl-clipboard grim slurp wf-recorder wireplumber pulseaudio-utils gir1.2-gtklayershell-0.1 budgie-control-center\n"
     );
     let tokens = deps_command("ID=ubuntu\n", &d);
     assert_eq!(tokens[0], "sudo");
@@ -115,7 +115,7 @@ fn deps_plan_y_command_son_byte_a_byte_el_oraculo() {
             "slurp",
             "wf-recorder",
             "wireplumber",
-            "pactl",
+            "pulseaudio-utils",
             "gir1.2-gtklayershell-0.1",
             "budgie-control-center",
         ]
@@ -131,4 +131,17 @@ fn install_sh_instala_el_elf_y_no_el_lanzador_python() {
     assert!(!sh.contains("python3 tools/install_cli.py"));
     assert!(!sh.contains("compileall"));
     assert!(!sh.contains("cp -r isla_dinamica"));
+}
+
+#[test]
+fn apt_no_pide_paquetes_que_no_existen() {
+    for sesion in ["wayland", "x11"] {
+        let p = packages("apt", "kde", sesion);
+        for malo in ["pactl", "xset", "plasma-workspace-wayland"] {
+            assert!(!p.iter().any(|x| x == malo), "{malo} no existe en apt");
+        }
+        assert!(p.iter().any(|x| x == "pulseaudio-utils"));
+        assert!(p.iter().any(|x| x == "plasma-workspace"));
+    }
+    assert!(packages("apt", "kde", "x11").iter().any(|x| x == "x11-xserver-utils"));
 }

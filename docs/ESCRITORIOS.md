@@ -78,10 +78,11 @@ desactívala y usa la ventana X11. **Esta es la pieza provisional que falta vali
 |---|---|
 | Ventana | `layer-shell` en Wayland; `X11` en sesiones X11 |
 | Avisos / DND | Bus de notificaciones y `KDE Plasma` (gsettings propios) |
-| Pantalla / inactividad | `kscreen-doctor` o `xset`; `KDE ScreenSaver` o `XScreenSaver` |
-| Captura / grabación | `spectacle`, o portal; `ffmpeg (X11)`/portal para grabar |
+| Pantalla / inactividad | `kscreen-doctor --dpms` en Wayland, `xset` en X11; `KDE ScreenSaver` o `XScreenSaver` |
+| Captura / grabación | `spectacle` para las dos; `grim`, `wf-recorder` y `wlopm` no funcionan en KWin aunque estén instalados |
 | Ajustes / sesión | `systemsettings` (`kcm_*`) y `KDE ksmserver` |
-| Oscuro | `KDE ColorScheme` (si hay `kwriteconfig6`/`qdbus6`), si no portal de solo lectura |
+| Oscuro | `KDE ColorScheme`: alterna `BreezeLight` y `BreezeDark` (solo los colores, no el tema global) |
+| Luz nocturna | `KDE Night Light`: cambia `Active` en `kwinrc`; de día puede estar activa sin verse |
 
 ### Cinnamon, MATE, XFCE, LXDE, LXQt, Budgie (sesión clásica o X11)
 

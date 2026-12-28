@@ -9,6 +9,16 @@ fn schema(tools: &Tools, name: &str) -> bool {
 
 pub fn dark_methods() -> Vec<Method> {
     vec![
+        // antes que GNOME: su esquema suele existir también en Plasma, pero no cambia nada allí
+        Method::with_spec(
+            "KDE ColorScheme",
+            |t, d| d.family == "kde" && t.has(&["plasma-apply-colorscheme"]),
+            "",
+            Act::CmdPair(
+                &["plasma-apply-colorscheme", "BreezeLight"],
+                &["plasma-apply-colorscheme", "BreezeDark"],
+            ),
+        ),
         Method::with_spec(
             "GNOME color-scheme",
             |t, _| schema(t, "org.gnome.desktop.interface"),
@@ -21,18 +31,21 @@ pub fn dark_methods() -> Vec<Method> {
             "",
             Act::None,
         ),
-        Method::with_spec(
-            "KDE ColorScheme",
-            |t, _| t.has(&["kwriteconfig6", "qdbus6"]),
-            "kde-config-gtk-style",
-            Act::Cmd(&["qdbus6", "org.kde.KGlobalSettings", "/KGlobalSettings"]),
-        ),
         Method::with_spec("portal (solo lectura)", |_, _| true, "", Act::None),
     ]
 }
 
 pub fn night_methods() -> Vec<Method> {
     vec![
+        Method::with_spec(
+            "KDE Night Light",
+            |t, d| d.family == "kde" && t.has(&["kwriteconfig6"]),
+            "",
+            Act::CmdPair(
+                &["kwriteconfig6", "--notify", "--file", "kwinrc", "--group", "NightColor", "--key", "Active", "--type", "bool", "false"],
+                &["kwriteconfig6", "--notify", "--file", "kwinrc", "--group", "NightColor", "--key", "Active", "--type", "bool", "true"],
+            ),
+        ),
         Method::with_spec(
             "GNOME night light",
             |t, _| schema(t, "org.gnome.settings-daemon.plugins.color"),

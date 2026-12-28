@@ -256,3 +256,48 @@ fn elige_backend_y_etiqueta_como_el_original() {
         "ventana normal (sin layer-shell)"
     );
 }
+
+/// Todo instalado, también lo de wlroots: en KWin esas herramientas fallan.
+#[test]
+fn kde_no_elige_herramientas_de_wlroots_ni_de_gnome() {
+    let t = || {
+        herramientas(
+            &[
+                "grim", "slurp", "wf-recorder", "wlopm", "spectacle", "ffmpeg", "kscreen-doctor",
+                "plasma-apply-colorscheme", "kwriteconfig6", "gammastep", "xset",
+            ],
+            &[],
+            &["org.gnome.desktop.interface", "org.gnome.settings-daemon.plugins.color"],
+            "",
+        )
+    };
+    let kde = |sesion: &str| {
+        let d = escritorio(&[
+            ("XDG_CURRENT_DESKTOP", "KDE"),
+            ("XDG_SESSION_TYPE", sesion),
+            ("DISPLAY", ":0"),
+        ]);
+        report(&d, &t(), &all_features(), "layer-shell")
+    };
+    let salida = kde("wayland");
+    assert!(linea(&salida, "Captura de pantalla").ends_with(" spectacle"));
+    assert!(linea(&salida, "Grabación").ends_with(" spectacle"));
+    assert!(linea(&salida, "Apagar pantalla").ends_with("kscreen-doctor"));
+    assert!(linea(&salida, "Modo oscuro").ends_with("KDE ColorScheme"));
+    assert!(linea(&salida, "Luz nocturna").ends_with("KDE Night Light"));
+    // `kscreen-doctor --dpms` solo existe en Wayland
+    assert!(linea(&kde("x11"), "Apagar pantalla").ends_with("xset"));
+
+    let labwc = escritorio(&[
+        ("XDG_CURRENT_DESKTOP", "Budgie"),
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("LABWC_PID", "42"),
+        ("DISPLAY", ":0"),
+    ]);
+    let salida = report(&labwc, &t(), &all_features(), "layer-shell");
+    assert!(linea(&salida, "Captura de pantalla").ends_with("grim + slurp"));
+    assert!(linea(&salida, "Grabación").ends_with("wf-recorder"));
+    assert!(linea(&salida, "Apagar pantalla").ends_with("wlopm"));
+    assert!(linea(&salida, "Modo oscuro").ends_with("GNOME color-scheme"));
+    assert!(linea(&salida, "Luz nocturna").ends_with("GNOME night light"));
+}

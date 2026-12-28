@@ -23,7 +23,7 @@ const BASE: Pares = &[
             "slurp",
             "wf-recorder",
             "wireplumber",
-            "pactl",
+            "pulseaudio-utils",
         ],
     ),
     (
@@ -71,7 +71,7 @@ const SESSION: Tabla = &[
         "apt",
         &[
             ("wayland", &["gir1.2-gtklayershell-0.1"]),
-            ("x11", &["x11-xserver-utils", "xset"]),
+            ("x11", &["x11-xserver-utils"]),
         ],
     ),
     (
@@ -97,7 +97,7 @@ const FAMILY: Tabla = &[
         &[
             ("budgie", &["budgie-control-center"]),
             ("gnome", &["gnome-control-center"]),
-            ("kde", &["plasma-workspace-wayland"]),
+            ("kde", &["plasma-workspace"]),
             ("cinnamon", &["cinnamon-control-center"]),
             ("mate", &["mate-control-center"]),
             ("xfce", &["xfce4-settings-manager"]),

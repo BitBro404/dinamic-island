@@ -49,7 +49,7 @@ pub fn methods() -> Vec<Method> {
     vec![
         Method::with_spec(
             "grim + slurp",
-            |t, _| t.has(&["grim", "slurp"]),
+            |t, d| d.wlr && t.has(&["grim", "slurp"]),
             "grim slurp",
             Act::Process(&["slurp"]),
         ),

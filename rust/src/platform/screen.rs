@@ -25,7 +25,8 @@ pub fn methods() -> Vec<Method> {
     vec![
         Method::with_spec(
             "wlopm",
-            |t, _| t.has(&["wlopm"]),
+            // KWin no ofrece el protocolo de energía de wlroots
+            |t, d| d.family != "kde" && t.has(&["wlopm"]),
             "wlopm",
             Act::CmdPair(&["wlopm", "--off", "*"], &["wlopm", "--on", "*"]),
         ),
@@ -49,11 +50,11 @@ pub fn methods() -> Vec<Method> {
         ),
         Method::with_spec(
             "kscreen-doctor",
-            |t, _| t.has(&["kscreen-doctor"]),
+            |t, d| d.wayland && t.has(&["kscreen-doctor"]),
             "kscreen-doctor",
             Act::CmdPair(
-                &["kscreen-doctor", "output.*.disable"],
-                &["kscreen-doctor", "output.*.enable"],
+                &["kscreen-doctor", "--dpms", "off"],
+                &["kscreen-doctor", "--dpms", "on"],
             ),
         ),
         Method::with_spec(

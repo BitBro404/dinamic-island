@@ -99,9 +99,15 @@ pub fn methods() -> Vec<Method> {
     vec![
         Method::with_spec(
             "wf-recorder",
-            |t, d| t.has(&["wf-recorder"]) && (d.wlr || d.xwayland),
+            |t, d| d.wlr && t.has(&["wf-recorder"]),
             "wf-recorder",
             Act::Process(&["wf-recorder"]),
+        ),
+        Method::with_spec(
+            "spectacle",
+            |t, _| t.has(&["spectacle"]),
+            "spectacle",
+            Act::None,
         ),
         Method::with_spec(
             "ffmpeg (X11)",

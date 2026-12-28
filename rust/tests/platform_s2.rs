@@ -76,3 +76,36 @@ fn la_accion_de_cada_metodo_es_la_misma_para_doctor_y_ejecucion() {
         assert_eq!(a.act, b.act);
     }
 }
+
+#[test]
+fn kscreen_apaga_la_pantalla_sin_desactivar_monitores() {
+    let m = screen::methods().into_iter().find(|m| m.name == "kscreen-doctor").unwrap();
+    assert_eq!(
+        m.act,
+        isla_dinamica::platform::spec::Act::CmdPair(
+            &["kscreen-doctor", "--dpms", "off"],
+            &["kscreen-doctor", "--dpms", "on"],
+        )
+    );
+}
+
+/// Órdenes (apagar, encender) de Plasma para Oscuro y Luz nocturna.
+#[test]
+fn plasma_cambia_oscuro_y_luz_nocturna_con_sus_ordenes() {
+    use isla_dinamica::platform::{appearance, spec::Act};
+    let par = |metodos: Vec<isla_dinamica::platform::chain::Method>, nombre: &str| {
+        match metodos.into_iter().find(|m| m.name == nombre).unwrap().act {
+            Act::CmdPair(off, on) => (off.join(" "), on.join(" ")),
+            otro => panic!("{nombre}: {otro:?}"),
+        }
+    };
+    assert_eq!(
+        par(appearance::dark_methods(), "KDE ColorScheme"),
+        ("plasma-apply-colorscheme BreezeLight".into(), "plasma-apply-colorscheme BreezeDark".into())
+    );
+    let base = "kwriteconfig6 --notify --file kwinrc --group NightColor --key Active --type bool";
+    assert_eq!(
+        par(appearance::night_methods(), "KDE Night Light"),
+        (format!("{base} false"), format!("{base} true"))
+    );
+}

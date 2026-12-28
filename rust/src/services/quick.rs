@@ -2,7 +2,8 @@
 //! despierto y cuidado de batería. Todo se lee y se cambia en un hilo aparte, solo con el panel abierto.
 
 use crate::pages::data::BtDevice;
-use crate::platform::chain::{pick, Tools};
+use crate::platform::appearance;
+use crate::platform::chain::{pick, Method, Tools};
 use crate::platform::desktop::Desktop;
 use crate::platform::dnd;
 use crate::platform::spec::Act;
@@ -181,6 +182,24 @@ fn setting(schema: &str, key: &str) -> Option<gio::Settings> {
     has_key(schema, key).then(|| gio::Settings::new(schema))
 }
 
+const NIGHT: &str = "org.kde.KWin.NightLight";
+
+/// Órdenes (apagar, encender) si el método elegido es de órdenes, como en Plasma.
+fn commands(methods: Vec<Method>) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    match pick(&methods, &Tools::real(), &Desktop::real())?.act {
+        Act::CmdPair(off, on) => Some((off, on)),
+        _ => None,
+    }
+}
+
+/// Luz nocturna activada; en Plasma la publica KWin.
+fn read_night(ses: Option<&DBusConnection>) -> Option<bool> {
+    if commands(appearance::night_methods()).is_some() {
+        return prop(ses?, "org.kde.KWin", "/org/kde/KWin/NightLight", NIGHT, "enabled");
+    }
+    setting(COLOR, "night-light-enabled").map(|s| s.boolean("night-light-enabled"))
+}
+
 /// «No molestar» del servidor de avisos que haya.
 enum Dnd {
     Budgie,
@@ -235,9 +254,8 @@ fn charge_device(sys: &DBusConnection) -> Option<String> {
 pub fn read() -> Quick {
     let mut q = Quick {
         airplane: airplane(),
-        // shortcut: oscuro y luz nocturna solo por gsettings; KDE, gammastep y redshift sin casilla
+        // shortcut: gammastep y redshift sin casilla. Plasma mantiene al día esta clave de GNOME
         dark: setting(INTERFACE, "color-scheme").map(|s| s.string("color-scheme") == "prefer-dark"),
-        night: setting(COLOR, "night-light-enabled").map(|s| s.boolean("night-light-enabled")),
         awake: Some(AWAKE.lock().unwrap_or_else(|e| e.into_inner()).is_some()),
         ..Default::default()
     };
@@ -259,6 +277,9 @@ pub fn read() -> Quick {
     }
     if let Some(ses) = bus(BusType::Session) {
         q.dnd = read_dnd(&ses);
+        q.night = read_night(Some(&ses));
+    } else {
+        q.night = read_night(None);
     }
     q
 }
@@ -266,6 +287,10 @@ pub fn read() -> Quick {
 fn toggle_dark() {
     let Some(s) = setting(INTERFACE, "color-scheme") else { return };
     let on = s.string("color-scheme") != "prefer-dark";
+    if let Some((light, dark)) = commands(appearance::dark_methods()) {
+        run(if on { dark } else { light });
+        return;
+    }
     let _ = s.set_string("color-scheme", if on { "prefer-dark" } else { "default" });
     // los temas GTK suelen tener una variante -dark
     let theme = s.string("gtk-theme").to_string();
@@ -353,7 +378,11 @@ pub fn toggle(key: &str) {
         },
         "dark" => toggle_dark(),
         "night" => {
-            if let Some(s) = setting(COLOR, "night-light-enabled") {
+            if let Some((off, on)) = commands(appearance::night_methods()) {
+                if let Some(now) = read_night(Some(&ses)) {
+                    run(if now { off } else { on });
+                }
+            } else if let Some(s) = setting(COLOR, "night-light-enabled") {
                 let _ = s.set_boolean("night-light-enabled", !s.boolean("night-light-enabled"));
             }
         }
