@@ -2162,9 +2162,10 @@ pub fn dev2(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
 struct PrView {
     frame: Frame,
     cmd: OnCmd,
-    list: List<(Option<crate::dev::github::PrDetail>, bool)>,
+    list: List<(Option<crate::dev::github::PrDetail>, bool, bool)>,
     msg: Label,
     changes: gtk::Entry,
+    ask: gtk::Box,
     confirm: Confirm,
     cur: Rc<RefCell<Option<(String, u64)>>>,
 }
@@ -2180,6 +2181,8 @@ impl PrView {
         line.pack_start(&changes, true, true, 0);
         let go = button("chip", Some("Pedir cambios"), Some("Enviar una revisión que pide cambios con este texto"));
         line.pack_start(&go, false, false, 0);
+        line.show_all();
+        line.set_no_show_all(true); // manda `render`, no el `show_all` del panel
         frame.add(&line);
         let msg = label("", Some("dim small"));
         msg.set_line_wrap(true);
@@ -2198,7 +2201,7 @@ impl PrView {
         let r = run.clone();
         changes.connect_activate(move |_| r());
         go.connect_clicked(move |_| run());
-        Self { frame, cmd: cmd.clone(), list, msg, changes, confirm: Confirm::default(), cur }
+        Self { frame, cmd: cmd.clone(), list, msg, changes, ask: line, confirm: Confirm::default(), cur }
     }
 }
 
@@ -2227,9 +2230,12 @@ impl View for PrView {
             }
         }
         let busy = g.pr.as_ref().is_some_and(|d| g.busy.contains(&d.url));
+        // GitHub no deja revisar una PR propia
+        let own = g.pr.as_ref().zip(g.login.as_ref()).is_some_and(|(d, me)| d.author.eq_ignore_ascii_case(me));
+        self.ask.set_visible(!own);
         self.changes.set_sensitive(g.pr.as_ref().is_some_and(|d| d.state == "OPEN"));
         let (v, cmd) = ((&self.cmd, &self.confirm, &self.msg), &self.cmd);
-        self.list.fill((g.pr.clone(), busy), |(d, busy), add| {
+        self.list.fill((g.pr.clone(), busy, own), |(d, busy, own), add| {
             let Some(d) = d else {
                 add(working("Leyendo la PR de GitHub…").upcast_ref());
                 return;
@@ -2253,7 +2259,9 @@ impl View for PrView {
             let line = big_line();
             line.pack_start(&big("web-browser-symbolic", "GitHub", None, v, Cmd::OpenWeb(d.url.clone())), false, false, 0);
             if d.state == "OPEN" && !busy {
-                line.pack_start(&big("emblem-ok-symbolic", "Aprobar", Some((format!("approve:{}", d.url), "Aprobar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "approve")), false, false, 0);
+                if !own {
+                    line.pack_start(&big("emblem-ok-symbolic", "Aprobar", Some((format!("approve:{}", d.url), "Aprobar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "approve")), false, false, 0);
+                }
                 if d.review == "APPROVED" && !d.draft {
                     line.pack_start(&big("object-merge-symbolic", "Fusionar", Some((format!("merge:{}", d.url), "Fusionar la PR".into())), v, Cmd::PrAction(d.repo.clone(), d.num, "merge")), false, false, 0);
                 }

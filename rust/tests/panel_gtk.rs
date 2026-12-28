@@ -140,6 +140,25 @@ fn visibles(w: &gtk::Widget, out: &mut Vec<String>) {
     }
 }
 
+/// GitHub no deja revisar una PR propia: ni «Aprobar» ni «Pedir cambios». En las ajenas, sí.
+fn tu_pr_no_se_puede_revisar() {
+    let mut c = ctx();
+    let p = Panel::new();
+    p.root.show_all(); // como hace la ventana
+    p.go("pr");
+    c.dev.gh.login = Some("Ana".into());
+    for (author, propia) in [("ana", true), ("bob", false), ("ana", true)] {
+        c.dev.gh.pr = Some(isla_dinamica::dev::github::PrDetail { repo: "o/r".into(), num: 7, author: author.into(), state: "OPEN".into(), ..Default::default() });
+        p.render(&c);
+        let mut l = Vec::new();
+        visibles(&p.root.visible_child().unwrap(), &mut l);
+        for t in ["Aprobar", "Pedir cambios"] {
+            assert_eq!(l.iter().any(|x| x == t), !propia, "{t} en la de {author}: {l:?}");
+        }
+        assert!(l.iter().any(|x| x == "Cerrar"), "{l:?}");
+    }
+}
+
 /// ClickUp dentro de «Mi día»: sin la función no aparece; con ella, sus tareas se pueden empezar y abrir.
 fn clickup_en_mi_dia() {
     use isla_dinamica::pages::data::{ClickRow, ClickupInfo};
@@ -419,6 +438,7 @@ fn main() {
         ("mi_dia_tiene_sus_botones", mi_dia_tiene_sus_botones),
         ("agentes_se_entienden", agentes_se_entienden),
         ("clickup_en_mi_dia", clickup_en_mi_dia),
+        ("tu_pr_no_se_puede_revisar", tu_pr_no_se_puede_revisar),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
