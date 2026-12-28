@@ -50,11 +50,18 @@ fn models_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("isla-dinamica/models")
 }
 
-/// Paquete Python con `camera_worker`: el instalado o, si no, el del repo.
+/// Primera carpeta con el paquete Python `camera_worker`.
+pub fn find_python_root(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().find(|p| p.join("isla_dinamica/services/camera_worker.py").exists())
+}
+
+/// La del usuario, la del paquete del sistema o la del repo.
 fn python_root() -> Option<PathBuf> {
-    let installed = gtk::glib::user_data_dir().join("isla-dinamica");
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    [installed, repo].into_iter().find(|p| p.join("isla_dinamica/services/camera_worker.py").exists())
+    find_python_root([
+        gtk::glib::user_data_dir().join("isla-dinamica"),
+        PathBuf::from("/usr/share/isla-dinamica"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
+    ])
 }
 
 struct SysClock;

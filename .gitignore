@@ -6,3 +6,4 @@ tests/capturas/
 # (fuera del repo). Se ignora también aquí por si se copia al árbol de trabajo.
 gallery.json
 /rust/target/
+dist/

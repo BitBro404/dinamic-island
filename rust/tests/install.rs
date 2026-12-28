@@ -145,3 +145,13 @@ fn apt_no_pide_paquetes_que_no_existen() {
     }
     assert!(packages("apt", "kde", "x11").iter().any(|x| x == "x11-xserver-utils"));
 }
+
+#[test]
+fn el_autoarranque_apunta_al_binario_del_paquete_si_se_instalo_asi() {
+    use isla_dinamica::install::autostart_exec;
+    use std::path::Path;
+    let casa = Some(Path::new("/home/ana"));
+    assert_eq!(autostart_exec(Path::new("/usr/bin/isla-dinamica"), casa), "/usr/bin/isla-dinamica");
+    // install.sh lo pide desde target/release, antes de copiar el binario
+    assert_eq!(autostart_exec(Path::new("/repo/rust/target/release/isla-dinamica"), casa), "/home/ana/.local/bin/isla-dinamica");
+}

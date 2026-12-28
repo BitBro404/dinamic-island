@@ -3,7 +3,7 @@
 use gtk::prelude::*;
 use isla_dinamica::config::Config;
 use isla_dinamica::core::CoreState;
-use isla_dinamica::install::{autostart_entry, compositor_hint, deps_command, deps_plan};
+use isla_dinamica::install::{autostart_entry, autostart_exec, compositor_hint, deps_command, deps_plan};
 use isla_dinamica::platform::chain::Tools;
 use isla_dinamica::platform::desktop::Desktop;
 use isla_dinamica::platform::doctor::{all_features, report};
@@ -45,17 +45,6 @@ fn os_release() -> String {
     std::fs::read_to_string("/etc/os-release").unwrap_or_default()
 }
 
-fn installed_binary() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| {
-            PathBuf::from(h)
-                .join(".local")
-                .join("bin")
-                .join("isla-dinamica")
-        })
-        .unwrap_or_else(|| PathBuf::from("isla-dinamica"))
-}
-
 /// Subcomandos del instalador: se ejecutan antes de GTK y sin Python.
 fn install_cli(args: &[String], desktop: &Desktop) -> bool {
     if args.iter().any(|a| a == "--deps-plan") {
@@ -67,7 +56,9 @@ fn install_cli(args: &[String], desktop: &Desktop) -> bool {
         return true;
     }
     if args.iter().any(|a| a == "--autostart") {
-        print!("{}", autostart_entry(&installed_binary().to_string_lossy()));
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("isla-dinamica"));
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        print!("{}", autostart_entry(&autostart_exec(&exe, home.as_deref())));
         return true;
     }
     if args.iter().any(|a| a == "--hint") {
@@ -88,9 +79,9 @@ fn main() {
     }
 
     if args.iter().any(|arg| arg == "--doctor") {
-        let _ = gtk::init();
         let tools = Tools::real();
-        let layer_shell_ok = gtk_layer_shell::is_supported();
+        // sin pantalla (SSH, CI) GTK no arranca y preguntar por layer-shell abortaría
+        let layer_shell_ok = gtk::init().is_ok() && gtk_layer_shell::is_supported();
         let gnome_ext = tools.has_name(SHELL_BUS);
         let backend = choose_backend(
             &desktop,

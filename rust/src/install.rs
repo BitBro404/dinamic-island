@@ -6,6 +6,7 @@
 
 use crate::platform::desktop::Desktop;
 use std::collections::HashSet;
+use std::path::Path;
 
 type Lista = &'static [&'static str];
 type Pares = &'static [(&'static str, Lista)];
@@ -240,6 +241,15 @@ pub fn install_command(manager: &str, pkgs: &[String]) -> Vec<String> {
     .collect();
     cmd.extend(pkgs.iter().cloned());
     cmd
+}
+
+/// Binario que arranca con la sesión: el del paquete si es el que se está ejecutando; si no, el de `install.sh`.
+pub fn autostart_exec(exe: &Path, home: Option<&Path>) -> String {
+    let bin = match home {
+        Some(h) if !exe.starts_with("/usr") => h.join(".local/bin/isla-dinamica"),
+        _ => exe.to_path_buf(),
+    };
+    bin.to_string_lossy().into_owned()
 }
 
 /// Contenido de `~/.config/autostart/isla-dinamica.desktop` para el ELF instalado.
