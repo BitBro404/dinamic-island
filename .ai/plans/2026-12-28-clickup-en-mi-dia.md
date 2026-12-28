@@ -105,4 +105,4 @@ Las tareas 3 y 5 servirían igual si se cambia de idea.
 
 ## Siguiente paso
 
-Subir la rama, con el visto bueno del usuario.
+Revisar y fusionar el PR hacia `main`. Publicar la etiqueta `v1.1.0` se pide aparte.
