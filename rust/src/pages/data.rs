@@ -315,6 +315,23 @@ pub struct OpsInfo {
     pub hint: String,
 }
 
+/// Una tarea de «Mi día». `secs` es lo de hoy, en minutos enteros: así solo se repinta una vez por minuto.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DayRow {
+    pub id: String,
+    pub text: String,
+    pub place: String,
+    pub secs: f64,
+    pub done: bool,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DayInfo {
+    pub running: bool,
+    pub rows: Vec<DayRow>,
+}
+
 /// Lo que publican los servicios de herramientas para sus páginas.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolsInfo {
@@ -324,6 +341,7 @@ pub struct ToolsInfo {
     pub reminders_fired: Vec<(String, f64)>,
     pub fx: FxInfo,
     pub weather: WeatherInfo,
+    pub day: DayInfo,
 }
 
 /// Entrada común de todos los `live()`. `now` y `clock24` se inyectan para que las
@@ -361,6 +379,7 @@ pub struct LiveCtx {
     pub unread: u32,
     pub tasks: Vec<Activity>,
     pub pomo: PomoInfo,
+    pub day: DayInfo,
     /// Historial del portapapeles, el más reciente primero.
     pub clipboard: Vec<String>,
     pub clip_dev: Vec<crate::services::devclip::Out>,

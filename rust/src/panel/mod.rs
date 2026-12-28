@@ -44,6 +44,14 @@ pub enum Cmd {
     ReminderDel(String),
     /// Pospone un recordatorio que ya sonó (minutos; 0 = darlo por hecho).
     ReminderSnooze(String, u32),
+    /// «Mi día»: empezar una tarea, pausar o seguir la actual, terminarla.
+    DayStart(String),
+    DayToggle,
+    DayDone,
+    DayResume(String),
+    DayDel(String),
+    /// Copia el resumen de hoy.
+    DayCopy,
     Copy(String),
     ClipDel(String),
     ClipClear,
@@ -299,6 +307,7 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
             },
         },
         pomo: s.tools.pomo.clone(),
+        day: s.tools.day.clone(),
         reminders: s.tools.reminders.clone(),
         reminders_fired: s.tools.reminders_fired.clone(),
         fx: s.tools.fx.clone(),

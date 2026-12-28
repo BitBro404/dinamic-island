@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::core::{ArtState, AudioSnapshot, CoreState, PomoSnapshot, PrivacySnapshot, WeatherNow};
 use crate::events::{EventRouter, EventSink, Notice, Soon};
 use crate::fmt::fecha_actual;
-use crate::pages::data::{BtDevice, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
+use crate::pages::data::{BtDevice, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
 use crate::services::weather;
 use crate::services::agents;
 use crate::services::longcmd;
@@ -30,6 +30,7 @@ use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
+use crate::services::daytasks::{self, DayTasks};
 use crate::services::exec;
 use crate::services::{downloads, drives, memrelief, network, sysmon};
 use crate::services::intervals;
@@ -285,6 +286,7 @@ pub struct Runtime {
     weather_idx: usize,
     pomo: Pomodoro,
     reminders: Store,
+    day: DayTasks,
     /// Recordatorios que ya sonaron en la última hora (texto, cuándo).
     fired: Vec<(String, f64)>,
     history: History,
@@ -358,6 +360,7 @@ impl Runtime {
             weather_idx: 0,
             pomo,
             reminders: Store::load(config_dir),
+            day: DayTasks::load(config_dir),
             fired: Vec::new(),
             history: History::new(),
             net_prev: None,
@@ -701,6 +704,9 @@ impl Runtime {
             self.aviso(4.0, "pomodoro-symbolic", &texto, Some("blue"));
         }
         self.publish_pomo();
+        if self.core.borrow().is_feature("day_tasks") {
+            self.day.tick(epoch());
+        }
         self.publish_tools();
         self.publish_audio();
         self.poll_media();
@@ -1211,6 +1217,10 @@ impl Runtime {
         match name {
             "audio" => self.core.borrow().meter.enabled.store(on, Ordering::Relaxed),
             "weather" => self.refresh_weather(),
+            "day_tasks" => {
+                self.day.pause(epoch());
+                self.publish_tools();
+            }
             "downloads" => self.scan_downloads(),
             "netmon" => {
                 self.first_status = true; // lo que cambió mientras estaba apagada no es noticia
@@ -1502,7 +1512,35 @@ impl Runtime {
                 self.reminders.remove(&id);
                 self.core.borrow_mut().changed("reminders");
             }
-            Cmd::Copy(text) => copy_text(text),
+            Cmd::DayStart(text) => {
+                let ctx = self.git.active.as_deref().and_then(|p| crate::dev::context::context(&self.git.repos, p, &[]));
+                self.day.start(&text, ctx.map(|c| (c.name, c.branch)), epoch());
+                self.publish_tools();
+            }
+            Cmd::DayToggle => {
+                if self.day.running() {
+                    self.day.pause(epoch());
+                } else if let Some(id) = self.day.current().map(|t| t.id.clone()) {
+                    self.day.resume(&id, epoch());
+                }
+                self.publish_tools();
+            }
+            Cmd::DayDone => {
+                self.day.finish(epoch());
+                self.publish_tools();
+            }
+            Cmd::DayResume(id) => {
+                self.day.resume(&id, epoch());
+                self.publish_tools();
+            }
+            Cmd::DayDel(id) => {
+                self.day.remove(&id, epoch());
+                self.publish_tools();
+            }
+            Cmd::DayCopy => self.copy_day(),
+            Cmd::Copy(text) => {
+                gio::spawn_blocking(move || copy_text(&text));
+            }
             Cmd::AgentFocus(key) => self.agent_focus(&key),
             Cmd::ClipDel(text) => self.remove_clipboard(&text),
             Cmd::ClipClear => self.clear_clipboard(),
@@ -1809,6 +1847,64 @@ impl Runtime {
         });
     }
 
+    /// Con la sesión bloqueada la tarea actual no suma tiempo.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.day.set_locked(locked);
+    }
+
+    fn day_info(&self) -> DayInfo {
+        if !self.core.borrow().is_feature("day_tasks") {
+            return DayInfo::default();
+        }
+        let now = epoch();
+        let today = daytasks::day(now);
+        let current = self.day.current().map(|t| &t.id);
+        let row = |t: &daytasks::Task| DayRow {
+            id: t.id.clone(),
+            text: t.text.clone(),
+            place: daytasks::place(t),
+            secs: (t.secs_on(&today) / 60.0).floor() * 60.0,
+            done: t.done_at.is_some(),
+            current: Some(&t.id) == current,
+        };
+        DayInfo { running: self.day.running(), rows: self.day.today(now).into_iter().map(row).collect() }
+    }
+
+    /// Copia el resumen de hoy: los commits se leen en un hilo y las PR son las ya cargadas.
+    fn copy_day(&mut self) {
+        let now = epoch();
+        let since = daytasks::midnight(now);
+        let tasks = self.day.items.clone();
+        let repos: Vec<(String, String)> = self.git.repos.iter().filter(|r| r.error.is_none()).map(|r| (r.name.clone(), r.path.clone())).collect();
+        let (merged, open) = if self.core.borrow().is_feature("github") {
+            let today = self.gh.merged.iter().filter(|p| p.merged.is_some_and(|at| at >= since)).cloned();
+            (today.collect(), self.gh.mine.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let done = gio::spawn_blocking(move || {
+                let since = format!("--since={since}");
+                let mut commits = Vec::new();
+                for (name, path) in repos {
+                    let out = git_out(&path, &["log", "-g", &since, "--format=%gs%x1f%h%x1f%s", "HEAD"], false).unwrap_or_default();
+                    commits.extend(gw::parse_day_commits(&out).into_iter().map(|c| (name.clone(), c)));
+                }
+                daytasks::summary(now, &tasks, &commits, &merged, &open).map(|text| copy_text(&text))
+            })
+            .await
+            .unwrap_or(Some(false));
+            let Some(rt) = weak.upgrade() else { return };
+            let (icon, text, accent) = match done {
+                Some(true) => ("edit-paste-symbolic", "Resumen copiado", Some("green")),
+                Some(false) => ("dialog-error-symbolic", "No se pudo copiar el resumen", Some("red")),
+                None => ("dialog-information-symbolic", "Hoy no hay nada que resumir", None),
+            };
+            rt.borrow_mut().aviso(3.0, icon, text, accent);
+        });
+    }
+
     /// Lo que las páginas de herramientas leen de los servicios.
     fn publish_tools(&mut self) {
         let now = Instant::now();
@@ -1835,6 +1931,7 @@ impl Runtime {
             })
             .collect();
         c.reminders_fired = self.fired.clone();
+        c.day = self.day_info();
         let f = &self.fx;
         c.fx = FxInfo {
             trm: f.trm,
@@ -2026,23 +2123,18 @@ fn clip_inspect(text: &str) -> Vec<crate::services::devclip::Out> {
 }
 
 /// Copia con `wl-copy`: el texto va por la entrada estándar, no en los argumentos.
-fn copy_text(text: String) {
-    gio::spawn_blocking(move || {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let child = Command::new("wl-copy")
-            .env("PATH", exec::SAFE_PATH)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut c) = child {
-            if let Some(mut i) = c.stdin.take() {
-                let _ = i.write_all(text.as_bytes());
-            }
-            let _ = c.wait();
-        }
-    });
+/// Bloquea hasta que termina: se llama desde un hilo. Devuelve si se copió.
+fn copy_text(text: &str) -> bool {
+    use std::io::Write;
+    let child = Command::new("wl-copy")
+        .env("PATH", exec::SAFE_PATH)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut c) = child else { return false };
+    let sent = c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    c.wait().is_ok_and(|s| s.success()) && sent
 }
 
 /// Usuario de la isla: dueño de `/proc/self` (sin `unsafe` ni libc).

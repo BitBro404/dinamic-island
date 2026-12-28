@@ -215,6 +215,7 @@ impl HomeView {
         for (key, icon, text, tip, page) in [
             ("servers", "network-server-symbolic", "Servidores", "Servidores locales y Docker", "servers"),
             ("git", "folder-symbolic", "Proyectos", "Tus repos con su rama, cambios, PR, CI y despliegues", "projects"),
+            ("day_tasks", "document-edit-symbolic", "Mi día", "Tu tarea actual, su tiempo y el resumen de hoy", "day"),
             ("agents", "utilities-terminal-symbolic", "Agentes", "Agentes en marcha, tokens y cuota", "agents"),
         ] {
             let b = act_button(icon, text, tip, cmd, Cmd::Go(page));

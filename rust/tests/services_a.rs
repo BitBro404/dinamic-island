@@ -493,3 +493,157 @@ fn weather_parse_open_meteo() {
     assert_eq!((d.sunrise.as_str(), d.sunset.as_str()), ("05:58", "17:49"));
     assert_eq!(d.rain_mm, Some(2.5));
 }
+
+mod tareas_del_dia {
+    use isla_dinamica::dev::gitwatch::DayCommit;
+    use isla_dinamica::services::daytasks::{fmt_dur, summary, DayTasks};
+    use std::path::PathBuf;
+
+    // mediodía UTC: ninguna zona horaria habitual cambia de fecha en los minutos que se prueban
+    const T0: f64 = 1_798_459_200.0;
+
+    fn dir(name: &str) -> PathBuf {
+        super::utc(); // todas pasan por aquí antes de usar fechas
+        let d = std::env::temp_dir().join(format!("isla-tareas-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Un tic por segundo durante `secs`; devuelve la hora final.
+    fn pasa(d: &mut DayTasks, from: f64, secs: u32) -> f64 {
+        for i in 0..=secs {
+            d.tick(from + f64::from(i));
+        }
+        from + f64::from(secs)
+    }
+
+    fn total(d: &DayTasks, text: &str) -> f64 {
+        d.items.iter().find(|t| t.text == text).unwrap().days.values().sum()
+    }
+
+    #[test]
+    fn una_sola_en_marcha_y_el_tiempo_se_conserva() {
+        let p = dir("una");
+        let mut d = DayTasks::load(&p);
+        assert!(!d.start("   ", None, T0));
+        assert!(d.start(" A ", Some(("isla".into(), "rust".into())), T0));
+        let t = pasa(&mut d, T0, 60);
+        assert!(d.start("B", None, t));
+        let t = pasa(&mut d, t, 30);
+        assert_eq!((total(&d, "A"), total(&d, "B")), (60.0, 30.0));
+        assert_eq!(d.current().unwrap().text, "B");
+        d.pause(t);
+        let t = pasa(&mut d, t, 10);
+        assert_eq!(total(&d, "B"), 30.0);
+        let a = d.items.iter().find(|t| t.text == "A").unwrap().id.clone();
+        d.resume(&a, t);
+        let t = pasa(&mut d, t, 5);
+        assert_eq!(total(&d, "A"), 65.0);
+        d.finish(t);
+        assert!(d.current().is_none() && !d.running());
+        assert!(d.items.iter().find(|t| t.text == "A").unwrap().done_at.is_some());
+        d.remove(&a, t);
+        assert_eq!(d.items.len(), 1);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn suspender_y_bloquear_no_suman() {
+        let p = dir("saltos");
+        let mut d = DayTasks::load(&p);
+        d.start("A", None, T0);
+        let t = pasa(&mut d, T0, 10);
+        let t = pasa(&mut d, t + 3600.0, 10); // suspendido una hora
+        d.set_locked(true);
+        let t = pasa(&mut d, t, 60);
+        d.set_locked(false);
+        let t = pasa(&mut d, t, 10);
+        d.tick(t - 500.0); // el reloj retrocede
+        assert_eq!(total(&d, "A"), 30.0);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn la_medianoche_reparte_el_tiempo() {
+        use gtk::glib::DateTime;
+        let p = dir("medianoche");
+        let mut d = DayTasks::load(&p);
+        let noche = DateTime::from_local(2026, 12, 28, 23, 59, 50.0).unwrap().to_unix() as f64;
+        d.start("A", None, noche);
+        pasa(&mut d, noche, 30);
+        let days = &d.items[0].days;
+        assert_eq!(days.len(), 2);
+        assert_eq!(days["2026-12-28"] + days["2026-12-29"], 30.0);
+        assert!((days["2026-12-28"] - 10.0).abs() <= 1.0);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn se_guarda_en_privado_y_vuelve_en_pausa() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir("disco");
+        let mut d = DayTasks::load(&p);
+        d.start("A", None, T0);
+        pasa(&mut d, T0, 61); // guarda sola cada minuto
+        let file = p.join("tasks.json");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let d = DayTasks::load(&p);
+        assert_eq!(d.current().unwrap().text, "A");
+        assert!(!d.running());
+        assert!(total(&d, "A") >= 59.0);
+        // un archivo dañado se aparta, no se pisa
+        std::fs::write(&file, "{roto").unwrap();
+        assert!(DayTasks::load(&p).items.is_empty());
+        assert_eq!(std::fs::read_to_string(p.join("tasks.json.bad")).unwrap(), "{roto");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn hoy_trae_lo_pendiente_y_lo_viejo_caduca() {
+        let p = dir("hoy");
+        let mut d = DayTasks::load(&p);
+        d.start("pendiente", None, T0);
+        d.start("hecha", None, T0 + 1.0);
+        d.finish(T0 + 2.0);
+        let names = |d: &DayTasks, now: f64| d.today(now).iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&d, T0 + 3.0), ["hecha", "pendiente"]);
+        let luego = T0 + 2.0 * 86_400.0;
+        assert_eq!(names(&d, luego), ["pendiente"]);
+        d.start("otra", None, T0 + 31.0 * 86_400.0);
+        assert!(!d.items.iter().any(|t| t.text == "hecha"));
+        assert!(d.items.iter().any(|t| t.text == "pendiente"));
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn resumen_sin_secciones_vacias() {
+        assert_eq!(fmt_dur(20.0), "<1 min");
+        assert_eq!(fmt_dur(2700.0), "45 min");
+        assert_eq!(fmt_dur(4800.0), "1 h 20 min");
+        assert_eq!(fmt_dur(7200.0), "2 h");
+        let p = dir("resumen");
+        let mut d = DayTasks::load(&p);
+        assert_eq!(summary(T0, &d.items, &[], &[], &[]), None);
+        d.start("Login", Some(("opengym".into(), "fix/login".into())), T0);
+        let t = pasa(&mut d, T0, 120);
+        d.finish(t);
+        d.start("Isla", None, t);
+        let t = pasa(&mut d, t, 60);
+        let commits = [("isla".to_string(), DayCommit { sha: "a1b2c3d".into(), subject: "Rust: tarea".into() })];
+        let pr = |num, title: &str| isla_dinamica::dev::github::Pr {
+            id: String::new(), num, title: title.into(), url: String::new(), repo: "o/isla".into(), author: String::new(),
+            draft: false, updated: 0, merged: None, review: None, ci: None, head: String::new(),
+        };
+        let s = summary(t, &d.items, &commits, &[pr(12, "Uno")], &[pr(13, "Dos")]).unwrap();
+        let (head, rest) = s.split_once('\n').unwrap();
+        assert!(head.starts_with("Resumen · ") && head.contains("2026"), "{head}");
+        assert_eq!(
+            rest,
+            "Tareas\n- [hecha] Login · 2 min (opengym · fix/login)\n- [en curso] Isla · 1 min\n\
+             Commits\n- isla: Rust: tarea (a1b2c3d)\nPR\n- fusionada: o/isla #12 Uno\n- abierta: o/isla #13 Dos"
+        );
+        // al día siguiente, lo que no se tocó no aparece
+        assert_eq!(summary(t + 86_400.0, &d.items, &[], &[], &[]), None);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}

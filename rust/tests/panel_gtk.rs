@@ -104,6 +104,26 @@ fn textos(w: &gtk::Widget, out: &mut Vec<String>) {
     }
 }
 
+/// «Mi día»: la actual se pausa o termina; las demás se pueden retomar.
+fn mi_dia_tiene_sus_botones() {
+    use isla_dinamica::pages::data::{DayInfo, DayRow};
+    let mut c = ctx();
+    let t = |id: &str, text: &str, current: bool| DayRow { id: id.into(), text: text.into(), secs: 2700.0, current, ..Default::default() };
+    c.day = DayInfo { running: true, rows: vec![t("1", "Login", true), t("2", "Isla", false)] };
+    let p = Panel::new();
+    p.go("day");
+    p.render(&c);
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
+    for tip in ["Pausar", "Terminar", "Seguir con esta"] {
+        assert_eq!(tips.iter().filter(|x| *x == tip).count(), 1, "{tip}: {tips:?}");
+    }
+    let mut l = Vec::new();
+    textos(p.root.upcast_ref(), &mut l);
+    assert!(l.iter().any(|x| x == "en marcha · 45 min hoy"), "{l:?}");
+}
+
 /// Apagar pide un segundo clic, y cambiar de página lo cancela.
 fn apagar_pide_confirmacion() {
     let p = Panel::new();
@@ -165,7 +185,7 @@ fn paginas_de_herramientas() {
     c.dev.gh.accounts = vec!["a".into(), "b".into()];
     c.dev.gh.review = vec![isla_dinamica::dev::github::Pr { id: "1".into(), num: 1, title: "t".into(), url: "https://github.com/o/r/pull/1".into(), repo: "o/r".into(), author: "x".into(), draft: false, updated: 0, merged: None, review: Some("APPROVED".into()), ci: Some("SUCCESS".into()), head: String::new() }];
     c.dev.gh.mine = c.dev.gh.review.clone();
-    for page in ["timer", "pomo", "clip", "reminders", "fx", "weather", "agents", "tasks", "servers", "projects", "ms", "presence", "notifs", "record"] {
+    for page in ["timer", "pomo", "clip", "reminders", "day", "fx", "weather", "agents", "tasks", "servers", "projects", "ms", "presence", "notifs", "record"] {
         assert_eq!(p.go(page), page);
         p.render(&ctx());
         p.render(&c);
@@ -318,6 +338,7 @@ fn main() {
             inicio_pinta_reloj_fecha_y_bateria,
         ),
         ("paginas_de_red_y_sistema", paginas_de_red_y_sistema),
+        ("mi_dia_tiene_sus_botones", mi_dia_tiene_sus_botones),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),

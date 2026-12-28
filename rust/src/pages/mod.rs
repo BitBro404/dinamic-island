@@ -229,6 +229,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "Avisos a la hora que digas: «llamar a Ana en 20 min», «daily a las 9:30»",
     },
     Feature {
+        key: "day_tasks",
+        title: "Mi día",
+        desc: "La tarea en la que trabajas con su tiempo y un resumen de hoy (tareas, commits y PR) para copiar",
+    },
+    Feature {
         key: "fx",
         title: "Dólar (TRM)",
         desc: "TRM del día, su variación y un conversor USD ⇄ COP",

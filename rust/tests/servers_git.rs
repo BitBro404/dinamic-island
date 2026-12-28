@@ -45,3 +45,26 @@ fn proc_propio_se_lee() {
     assert!(!info.cwd.is_empty() && !info.argv.is_empty());
     assert!(started(me).is_some_and(|t| t > 1e9));
 }
+
+#[test]
+fn commits_de_hoy_desde_el_reflog() {
+    use isla_dinamica::dev::gitwatch::parse_day_commits;
+    let line = |gs: &str, sha: &str, s: &str| format!("{gs}\x1f{sha}\x1f{s}\n");
+    let out = [
+        line("commit (amend): Tres bien", "c3b", "Tres bien"),
+        line("commit (amend): Tres casi", "c3a", "Tres casi"),
+        line("commit: Tres", "c3", "Tres"),
+        line("pull: Fast-forward", "aaa", "De otra persona"),
+        line("checkout: moving from a to b", "bbb", "Viejo"),
+        line("commit: Dos", "c2b", "Dos"), // rehecho tras un reset
+        line("reset: moving to HEAD~1", "c1", "Uno"),
+        line("commit: Dos", "c2", "Dos"),
+        line("commit (merge): Une x", "m1", "Une x"),
+        line("commit (initial): Uno", "c1", "Uno"),
+    ]
+    .concat();
+    let got: Vec<_> = parse_day_commits(&out).into_iter().map(|c| (c.sha, c.subject)).collect();
+    let want = [("c1", "Uno"), ("m1", "Une x"), ("c2b", "Dos"), ("c3b", "Tres bien")];
+    assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    assert!(parse_day_commits("").is_empty());
+}

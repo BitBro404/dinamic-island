@@ -28,9 +28,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 29] = [
+const READY: [&str; 30] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "day_tasks", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1105,6 +1105,7 @@ pub fn tools(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
         ("pomo", Box::new(PomoView::new(cmd))),
         ("clip", Box::new(ClipView::new(cmd))),
         ("reminders", Box::new(RemindersView::new(cmd))),
+        ("day", Box::new(DayView::new(cmd))),
         ("fx", Box::new(FxView::new(cmd))),
         ("weather", Box::new(WeatherView::new(cmd))),
     ]
@@ -1464,6 +1465,79 @@ impl View for RemindersView {
 
     fn leave(&self) {
         self.note.borrow_mut().take();
+    }
+}
+
+/// «Mi día»: la tarea actual, las demás de hoy y el resumen para copiar.
+struct DayView {
+    frame: Frame,
+    cmd: OnCmd,
+    entry: gtk::Entry,
+    list: List<DayInfo>,
+}
+
+impl DayView {
+    fn new(cmd: &OnCmd) -> Self {
+        let copy = cmd_button("chip", "Copiar resumen", cmd, Cmd::DayCopy);
+        copy.set_tooltip_text(Some("Tareas, commits y PR de hoy, para el daily"));
+        let frame = Frame::new(cmd, "Mi día", "home", Some(copy.upcast_ref()));
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("¿En qué trabajas? Escribe y pulsa Intro"));
+        let c = cmd.clone();
+        entry.connect_activate(move |e| {
+            let text = e.text().trim().to_string();
+            if !text.is_empty() {
+                e.set_text("");
+                send(&c, Cmd::DayStart(text));
+            }
+        });
+        frame.add(&entry);
+        let list = List::new(2);
+        frame.add(&scroller(&list.area, 300));
+        Self { frame, cmd: cmd.clone(), entry, list }
+    }
+}
+
+impl View for DayView {
+    frame!();
+
+    fn enter(&self) {
+        let e = self.entry.clone();
+        gtk::glib::idle_add_local_once(move || e.grab_focus());
+    }
+
+    fn render(&self, c: &LiveCtx) {
+        self.list.fill(c.day.clone(), |d, add| {
+            for t in &d.rows {
+                let on = t.current && d.running;
+                let state = match (t.done, t.current, on) {
+                    (true, ..) => "hecha",
+                    (_, _, true) => "en marcha",
+                    (_, true, _) => "en pausa",
+                    _ => "pendiente",
+                };
+                let mut sub = format!("{state} · {} hoy", crate::services::daytasks::fmt_dur(t.secs));
+                if !t.place.is_empty() {
+                    sub.push_str(&format!(" · {}", t.place));
+                }
+                let ctl = gtk::Box::new(Orientation::Horizontal, 2);
+                let put = |icon: &str, tip: &str, cmd: Cmd| ctl.pack_start(&icon_button(icon, tip, &self.cmd, cmd), false, false, 0);
+                if on {
+                    put("media-playback-pause-symbolic", "Pausar", Cmd::DayToggle);
+                } else {
+                    put("media-playback-start-symbolic", "Seguir con esta", Cmd::DayResume(t.id.clone()));
+                }
+                if t.current {
+                    put("emblem-ok-symbolic", "Terminar", Cmd::DayDone);
+                }
+                put("edit-delete-symbolic", "Borrar", Cmd::DayDel(t.id.clone()));
+                let accent = t.current.then_some(if on { "green" } else { "orange" });
+                add(row("document-edit-symbolic", &t.text, &sub, accent, None, Some(ctl.upcast_ref())).upcast_ref());
+            }
+            if d.rows.is_empty() {
+                add(&empty("Aún no tienes tareas hoy"));
+            }
+        });
     }
 }
 
@@ -1955,9 +2029,9 @@ impl View for TasksView {
             for (_, icon, title, page) in keys {
                 let cmd = self.cmd.clone();
                 // `Cmd::Go` lleva un nombre fijo: las páginas a las que llevan las actividades
-                const PAGES: [&str; 12] = [
+                const PAGES: [&str; 13] = [
                     "home", "agents", "pomo", "reminders", "downloads", "timer", "bt", "record", "github",
-                    "presence", "weather", "tasks",
+                    "presence", "weather", "tasks", "day",
                 ];
                 let go = PAGES.iter().copied().find(|p| p == page).unwrap_or("home");
                 let click = Box::new(move || send(&cmd, Cmd::Go(go))) as Box<dyn Fn()>;

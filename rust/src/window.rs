@@ -1557,6 +1557,7 @@ impl Islands {
 
     pub fn set_locked(&mut self, locked: bool) {
         let efectos = self.lock.set_locked(locked);
+        self.runtime.borrow_mut().set_locked(locked);
         for efecto in efectos {
             match efecto {
                 LockEffect::Hide => {

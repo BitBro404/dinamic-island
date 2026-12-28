@@ -269,6 +269,30 @@ pub fn parse_log(out: &str) -> Vec<Commit> {
         .collect()
 }
 
+/// Commit hecho hoy en esta copia del repo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DayCommit {
+    pub sha: String,
+    pub subject: String,
+}
+
+/// `git log -g --format=%gs%x1f%h%x1f%s HEAD`: solo lo que se confirmó aquí, del más viejo al más nuevo.
+/// Un «amend» sustituye al commit anterior, y rehacer uno con el mismo título deja solo el último.
+pub fn parse_day_commits(out: &str) -> Vec<DayCommit> {
+    let mut commits: Vec<DayCommit> = Vec::new();
+    let mut amended = false;
+    for line in out.lines() {
+        let mut f = line.split(US);
+        let (Some(how), Some(sha), Some(subject)) = (f.next(), f.next(), f.next()) else { continue };
+        let replaced = std::mem::replace(&mut amended, how.starts_with("commit (amend)"));
+        if how.starts_with("commit") && !replaced && !commits.iter().any(|c| c.subject == subject) {
+            commits.push(DayCommit { sha: sha.into(), subject: subject.into() });
+        }
+    }
+    commits.reverse();
+    commits
+}
+
 /// `git stash list --format=%gd%x1f%H%x1f%gs%x1f%ct`.
 pub fn parse_stashes(out: &str) -> Vec<Stash> {
     out.lines()

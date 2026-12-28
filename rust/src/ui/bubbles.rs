@@ -153,6 +153,11 @@ pub fn activities(c: &CoreState, wall: f64, timer_left: Option<f64>) -> Vec<Acti
         a.progress = Some(1.0 - p.left / p.length.max(1.0));
         acts.push(a);
     }
+    if let Some(t) = s.tools.day.rows.iter().find(|t| t.current && c.is_feature("day_tasks")) {
+        let (accent, state) = if s.tools.day.running { ("green", "") } else { ("orange", " · en pausa") };
+        let tip = format!("{} · {}{state}", t.text, crate::services::daytasks::fmt_dur(t.secs));
+        acts.push(act("day", "Tarea", "document-edit-symbolic", accent, "day", tip));
+    }
     for it in s.dev.ci.iter().filter(|i| i.state == "PENDING" && c.is_feature("ci")) {
         let name = it.slug.rsplit('/').next().unwrap_or(&it.slug);
         let tip = format!("{name} · {} · {} de {}", it.branch, it.done, it.total);
