@@ -23,6 +23,13 @@ fn defaults_y_features_apagadas() {
 }
 
 #[test]
+fn proyectos_por_defecto_y_carpetas_guardadas() {
+    assert_eq!(Config::default().git_folders, ["~/Proyectos"]);
+    let c = Config::from_json(r#"{"git_folders": ["~/mis-repos"]}"#);
+    assert_eq!(c.git_folders, ["~/mis-repos"], "lo que eligió el usuario se conserva");
+}
+
+#[test]
 fn carga_config_real_valida_y_descarta_basura() {
     let json = r#"{
         "city": "Riohacha",
