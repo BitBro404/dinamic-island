@@ -49,7 +49,7 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-g
   `GDK_BACKEND=x11` y usa una ventana `DOCK`, siempre encima, sin barra de tareas y arrastrable.
 - En GNOME Wayland, la extensión de `extras/gnome-shell/` puede colocar la ventana desde el shell;
   es provisional y se instala con `./install.sh --gnome-extension`.
-- Instalar y arrancar: `./install.sh` (ver el [README](../README.md#2-instalar-y-ejecutar)).
+- Instalar y arrancar: `./install.sh` (ver el [README](../README.md#instalar)).
 
 ### La píldora
 
@@ -339,4 +339,4 @@ Para depurar, ejecuta `ISLA_DEBUG=1 python3 isla.py`: muestra en la terminal lo 
 ## Para desarrolladores
 
 La estructura del código (qué hace cada carpeta y en qué sentido van las dependencias), las pruebas y cómo
-añadir una página están en la sección «4. Desarrollo» del [README](../README.md).
+añadir una página están en la sección «4. Desarrollo» de la [guía](GUIA.md).
