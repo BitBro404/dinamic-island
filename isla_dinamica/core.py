@@ -2,11 +2,15 @@
 import os
 import time
 
-from gi.repository import GLib, Gdk, GdkPixbuf, Gio
+from gi.repository import GLib, Gdk, GdkPixbuf, Gio, Gtk
 
-from .config import Config, FEATURE_DEFAULTS
+from .config import Config, FEATURE_DEFAULTS, STYLES
+from .platform.focus import focus_process
 from .platform.session import Session
+from .services.agents import Agents
+from .services.agentwait import AgentWait
 from .services.audio import AudioWatch
+from .services.ci import CI
 from .services.clipboard import Clipboard
 from .services.deploys import Deploys
 from .services.downloads import Downloads
@@ -14,7 +18,9 @@ from .services.fx import Fx
 from .services.ghaccounts import Accounts
 from .services.github import GitHub
 from .services.gitwatch import GitWatch
+from .services.longcmd import LongCommand, install as install_long_command
 from .services.lockguard import LockGuard, watch_session_lock
+from .services.memrelief import MemRelief
 from .services.media import Media, Volume
 from .services.microsoft import clean_body, ms_kind
 from .services.netmon import NetMon
@@ -31,6 +37,9 @@ from .services.servers import Servers
 from .services.sysmon import SysMon
 from .services.system import Drives, Modes
 from .services.weather import Weather
+from .ui.skins import css_for, skin_for
+from .ui.tab import notif_cat
+from .ui.widgets.weather_icon import WeatherIcon
 from .util.fmt import CLOCK
 from .util.links import GITHUB_APP, OUTLOOK_URL, TEAMS_APP
 from .util.proc import dbg, launch_desktop, open_uri, play_sound
@@ -75,6 +84,10 @@ class Core:
         self.power = Power(sysbus, bus, desktop, session=self.session)
         self.config = Config()
         self.feature("clock24")
+        self.skin, self._css = None, Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self._css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.apply_style()
         self.weather = Weather(self.config, self._on_weather)
         self.pomo = Pomodoro(self.config, self.events.pomo_end, lambda: self.changed("pomo"))
         self.ms_unread = {"teams": 0, "outlook": 0}
@@ -97,6 +110,16 @@ class Core:
         self.downloads = Downloads(lambda: self.changed("downloads"), self.events.download,
                                    lambda: self.feature("downloads"))
         self.netmon = NetMon(lambda: self.changed("netmon"), self.events.net, lambda: self.feature("netmon"))
+        self.agents = Agents(lambda: self.changed("agents"), on_warn=self.events.agent_quota,
+                             enabled=lambda: self.feature("agents"))
+        self.agents.start()
+        self.agent_wait = AgentWait(lambda: self.changed("agents"), self.events.agent_wait,
+                                    lambda: self.feature("agent_wait"), lambda: "codex" in self.agents.running).start()
+        self.ci = CI(lambda: self.changed("ci"), self.events.ci, lambda: self.feature("ci"),
+                     repos=lambda: self.git.repos, env=lambda: self.gh_accounts.env())
+        self.long_command = LongCommand(self.events.long_command)
+        self.long_command.set_active(self.feature("long_cmd"))
+        self.memrelief = MemRelief(self.events.memory, lambda: self.feature("mem_relief")).start()
         self.sysmon = SysMon(lambda: self.changed("sysmon"), self.events.sysmon, lambda: self.feature("sysmon"))
         self.servers = Servers(lambda: self.changed("servers"), self.events.server, lambda: self.feature("servers"),
                                recent=lambda: self.config.data["servers_recent"],
@@ -148,6 +171,29 @@ class Core:
         for w in list(self.windows.values()):
             w.dock_changed()
 
+    # ── apariencia (página «Más») ──
+    def set_style(self, key):
+        if key not in STYLES:
+            return
+        self.config.data["style"] = key
+        try:
+            self.config.save()
+        except OSError:
+            pass
+        self.apply_style()
+        self.changed("features")
+
+    def apply_style(self):
+        """Carga los colores del estilo elegido; «D» cambia con el modo claro u oscuro del sistema."""
+        skin = skin_for(self.config.data["style"], self.modes.dark)
+        if skin is self.skin:
+            return
+        self.skin = skin
+        self._css.load_from_data(css_for(skin))
+        WeatherIcon.paper = skin.light
+        for w in self.windows.values():
+            w.queue_draw()
+
     # ── funciones activables (página «Más») ──
     def feature(self, name):
         on = self.config.data["features"].get(name, FEATURE_DEFAULTS.get(name, True))
@@ -178,6 +224,18 @@ class Core:
             self.deploys.refresh()
         elif on and name in ("git", "fx"):
             getattr(self, name).refresh()
+        elif name == "ci":
+            self.ci.refresh()
+        elif name == "long_cmd":
+            try:
+                install_long_command(on)
+                self.long_command.set_active(on)
+            except OSError:
+                self.show_event(5.0, kind="pill", icon="dialog-error-symbolic", accent="red",
+                                text="No se pudo cambiar ~/.bashrc")
+        elif name == "agents":
+            self.agents.check_running()
+            self.agents.refresh()
         self.changed("features")
 
     # ── GitHub por cuenta ──
@@ -228,6 +286,8 @@ class Core:
     def changed(self, kind=None):
         if kind:
             self.ver[kind] = self.ver.get(kind, 0) + 1
+        if kind == "modes":
+            self.apply_style()
         self.refresh()
 
     def refresh(self):
@@ -289,7 +349,8 @@ class Core:
         self.changed("notifs")
         if not self.notif.dnd or n["urgent"]:
             self.show_event(9.0, kind="card", pixbuf=n["pixbuf"], icon=n["icon"], app=n["app"],
-                            title=n["summary"], body=n["body"], action=lambda n=n: self.open_notif(n))
+                            title=n["summary"], body=n["body"], action=lambda n=n: self.open_notif(n),
+                            cat=notif_cat(n))
 
     def alert(self, app, icon, title, body="", action=None, secs=10.0):
         """Aviso propio de la isla (GitHub, git…): tarjeta visible y queda en la lista de notificaciones."""
@@ -301,7 +362,7 @@ class Core:
         self.changed("notifs")
         if not self.notif.dnd:
             self.show_event(secs, kind="card", icon=icon, app=app, title=title, body=body,
-                            action=lambda: self.open_notif(n))
+                            action=lambda: self.open_notif(n), cat="github")
 
     def open_notif(self, n):
         if n.get("action"):
@@ -315,6 +376,13 @@ class Core:
             desk = n.get("desktop") or ""
             if not (desktop_matches_app(desk, n["app"]) and launch_desktop(desk)) and not launch_desktop(n["app"]):
                 self.notif.open_center()
+
+    def go_agent(self):
+        """Lleva a la ventana del agente que más lleva esperando (primero los que preguntan)."""
+        items = sorted(self.agent_wait.waiting.values(), key=lambda w: (w["why"] != "ask", w["since"]))
+        self.agent_wait.seen()
+        if not (items and items[0]["pid"] and focus_process(items[0]["pid"], items[0]["name"])):
+            self.show_event(3.0, kind="pill", icon="dialog-information-symbolic", text="No encontré su ventana")
 
     def open_teams(self):
         if not launch_desktop(TEAMS_APP):

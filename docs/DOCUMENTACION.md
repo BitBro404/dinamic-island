@@ -49,48 +49,48 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-g
   `GDK_BACKEND=x11` y usa una ventana `DOCK`, siempre encima, sin barra de tareas y arrastrable.
 - En GNOME Wayland, la extensión de `extras/gnome-shell/` puede colocar la ventana desde el shell;
   es provisional y se instala con `./install.sh --gnome-extension`.
-- Instalar y arrancar: `./install.sh` (ver el [README](../README.md#2-instalar-y-ejecutar)).
+- Instalar y arrancar: `./install.sh` (ver el [README](../README.md#instalar)).
 
 ### La píldora
 
-La píldora es la isla cerrada. Muestra **una sola cosa a la vez**, en este orden de prioridad (gana la
-primera que esté activa):
+La píldora es la isla cerrada: una muesca que nace del borde superior o inferior, o una repisa en los
+laterales. **Siempre muestra hora, fecha y clima** (sin datos de clima, ese hueco se oculta), más un icono rojo
+si hay avisos sin leer. Lo que está en curso va en burbujas y nunca tapa la hora. Solo la cubren un momento, en
+este orden de prioridad:
 
 1. Alarma del temporizador al terminar, a pantalla ancha.
 2. Una tarjeta de aviso mientras el ratón está encima (se queda abierta).
 3. El panel expandido, si el ratón está encima.
-4. *Presencia*: «Nadie frente a la pantalla» con la cuenta atrás antes de bloquear.
-5. Un evento puntual, como «Copiado», «Desplegado» o una notificación.
-6. Una llamada en curso, con su duración.
-7. La música que suena, con la carátula y el ecualizador.
-8. El pomodoro, con su fase y el tiempo restante.
-9. «Grabando», si se está grabando la pantalla.
-10. Un recordatorio que vence en menos de 5 min.
-11. Un despliegue en curso.
-12. Una descarga en curso, con su velocidad.
-13. Otra app que reproduce audio.
-14. El temporizador.
-15. En reposo: la hora, un punto rojo si hay avisos sin leer y la temperatura.
+4. *Presencia*: lo que ve la cámara cuando se le pide mirar.
+5. *Presencia*: «Nadie frente a la pantalla» con la cuenta atrás antes de bloquear.
+6. Un evento puntual, como «Copiado», «Desplegado» o una notificación.
+7. Los controles de la música, al pasar el ratón por su burbuja.
+8. La lengüeta, si «Esconder en pestaña» está activa (viene apagada) y no hay música ni llamada.
 
-**Burbujas de actividades:** lo que está activo pero no cabe en la píldora aparece como círculos a su lado,
-con un anillo de progreso cuando lo hay. Pasar el ratón por una burbuja solo muestra un tooltip con el nombre
+**Apariencia:** en *Más → Apariencia* se elige el estilo: Muesca (negro sólido), **Cristal** (por defecto),
+Aurora (teñida con la carátula o el clima) o Papel (sigue el modo claro u oscuro del sistema). Se aplica al
+momento y se guarda como `style` (`A`, `B`, `C` o `D`) en `config.json`.
+
+**Burbujas de actividades:** lo que está en curso aparece como círculos al lado de la píldora,
+con un anillo de progreso cuando lo hay. Pasar el ratón por la de la música muestra título y
+controles; por las demás, un tooltip con el nombre
 de la opción y su estado (`Pomodoro · Enfoque · 12:30`, `Música · Canción · Artista`, `Grabación · 00:12`…);
 **hacer clic** abre su página. La burbuja Bluetooth (función «Burbuja Bluetooth», activa por defecto) usa el
 icono del dispositivo y el anillo para el porcentaje de batería; el tooltip muestra `Nombre · NN%`, o solo el
 nombre si no hay batería. Solo se muestra el primer dispositivo conectado por orden alfabético de nombre.
 
-**Burbuja «+N» y «Tareas en curso»:** se ven como mucho 2 burbujas. Si hay más actividades fuera de la píldora,
-aparece una tercera con `+N` (cuántas no caben; tooltip `Tareas en curso · N más`). Al hacer clic se abre la
-página **Tareas en curso**, que lista todo lo que está en marcha (lo de la píldora, las burbujas y las ocultas) con
+**Burbuja «+N» y «Tareas en curso»:** se ven como mucho 3 burbujas. Si hay más actividades,
+aparece una cuarta con `+N` (cuántas no caben; tooltip `Tareas en curso · N más`). Al hacer clic se abre la
+página **Tareas en curso**, que lista todo lo que está en marcha (las burbujas y las ocultas) con
 su estado actualizado cada segundo; clic en una fila abre la página de esa actividad. Función «Burbuja de tareas»
-en *Más → Funciones*, activa por defecto (apagada: solo 2 burbujas, como antes).
+en *Más → Funciones*, activa por defecto (apagada: solo 3 burbujas).
 
 ### Interacción
 
 | Gesto | Qué hace |
 |---|---|
 | Pasar el ratón por la píldora | Expande el panel (página de inicio) |
-| Pasar el ratón por una burbuja | Muestra el tooltip (opción y estado); la isla sigue compacta |
+| Pasar el ratón por una burbuja | Música: título y controles. Las demás: tooltip (opción y estado) |
 | Clic en una burbuja | Abre la página de esa actividad |
 | Clic en la burbuja «+N» | Abre «Tareas en curso» con todas las actividades |
 | Clic en la píldora | Expande el panel; si es una tarjeta de aviso, ejecuta su acción (abrir el chat, el PR…) |
@@ -105,6 +105,7 @@ en *Más → Funciones*, activa por defecto (apagada: solo 2 burbujas, como ante
 | **Temporizador** | Inicio → Alarma | Cuenta atrás en la píldora; al terminar, alarma a pantalla ancha durante 10 s |
 | **Pomodoro** | Inicio → Pomodoro | Enfoque, descanso y descanso largo (por defecto 25/5/15 min, descanso largo cada 4). Pausar, reiniciar y avance automático |
 | **Recordatorios** | Más → Recordar | Escribes en español «qué y cuándo»: *«llamar a Ana en 20 min»*, *«daily a las 9:30»*, *«mañana a las 8 pagar luz»*. Se ven en la píldora 5 min antes y avisan a la hora |
+| **Mi día** (solo Rust) | Inicio → DEV → Mi día | La tarea en la que trabajas, con pausar, seguir y terminar, y su tiempo de hoy en una burbuja (verde en marcha, naranja en pausa). *Copiar resumen* junta tareas, commits hechos hoy en este equipo y PR. No ve commits de otros equipos ni de repos no vigilados |
 | **Monitor del sistema** | Más → Sistema | CPU, RAM y temperatura con gráfica, y los procesos que más consumen. Avisa si un proceso usa más del 90 % de un núcleo durante 45 s, si falta memoria o si el equipo se calienta. Lee `/proc` y `/sys` |
 | **Descargas** | Más → Descargas | Vigila la carpeta Descargas: archivos `.crdownload` (Chrome) y `.part` (Firefox). Muestra el progreso y la velocidad en la píldora y avisa al terminar |
 | **Más** | Botón ⋯ | Herramientas extra y los interruptores de cada función |
@@ -318,7 +319,8 @@ empieza a contar.
 
 Todo lo que cambias desde la isla se guarda en `~/.config/isla-dinamica/config.json`. Si una clave falta o
 no es válida, se usa el valor por defecto. La plantilla facial va aparte, en
-`~/.config/isla-dinamica/identity/gallery.json` (solo vectores, nunca imágenes).
+`~/.config/isla-dinamica/identity/gallery.json` (solo vectores, nunca imágenes). Las tareas de «Mi día» van en
+`~/.config/isla-dinamica/tasks.json`; las terminadas se borran a los 30 días.
 
 | Clave | Por defecto | Para qué |
 |---|---|---|
@@ -337,4 +339,4 @@ Para depurar, ejecuta `ISLA_DEBUG=1 python3 isla.py`: muestra en la terminal lo 
 ## Para desarrolladores
 
 La estructura del código (qué hace cada carpeta y en qué sentido van las dependencias), las pruebas y cómo
-añadir una página están en la sección «4. Desarrollo» del [README](../README.md).
+añadir una página están en la sección «4. Desarrollo» de la [guía](GUIA.md).

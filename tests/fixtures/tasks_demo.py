@@ -1,7 +1,7 @@
-"""Varias actividades a la vez para el arnés (B7): pomodoro (píldora) + Bluetooth + temporizador + descarga.
+"""Varias actividades a la vez para el arnés (B7): pomodoro + Bluetooth + temporizador + descarga.
 
-Fuera de la píldora quedan 3 → 2 burbujas + «+1». Uso:
-    python3 tests/harness.py pill bubble3 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/opencode/isla-b7
+Son 4 → 3 burbujas + «+1». Uso:
+    python3 tests/harness.py pill bubble4 tasks --setup tests/fixtures/tasks_demo.py --out /tmp/opencode/isla-b7
 Imprime una vez por combinación las burbujas calculadas (tooltip) y las filas de «Tareas en curso».
 """
 import os

@@ -11,7 +11,10 @@ from gi.repository import Gtk
 
 from ..util.fmt import fmt_secs
 from .gtk import icon_name, set_accent
-from .style import BUB_GAP, H
+from .skins import rgb
+from .style import BUB, BUB_GAP
+from ..services.agentproc import AGENTS
+from ..services.agents import WARN_AT, session_limit
 from ..services.pomodoro import Pomodoro
 
 
@@ -35,7 +38,7 @@ def bluetooth_activity(devices):
             "page": "bt", "progress": pct / 100 if pct is not None else None, "tip": tip}
 
 
-def bubble_rects(n, w, h, vertical, size=H, gap=BUB_GAP):
+def bubble_rects(n, w, h, vertical, size=BUB, gap=BUB_GAP):
     """(x, y) de la esquina de cada una de las `n` burbujas, alineadas al final de una ventana de w×h:
     a la derecha de la píldora en horizontal y debajo en vertical."""
     ext = n * (size + gap)
@@ -69,8 +72,8 @@ def bubble_tip(act):
 
 def activities(c, m, playing, timer_left, now=None, wall=None):
     """Actividades en curso, de más a menos importante: llamada, música, pomodoro, Bluetooth y el resto.
-    Cada una es un dict {key, label, icon, accent, page, tip, [art], [progress]}. La primera que gana la
-    píldora (ui.pill) se ve allí; las demás, como burbujas al lado. `now`/`wall` (monotónico/epoch) se inyectan
+    Cada una es un dict {key, label, icon, accent, page, tip, [art], [progress]}. Se ven como burbujas
+    al lado de la muesca, que siempre muestra hora, fecha y clima. `now`/`wall` (monotónico/epoch) se inyectan
     en las pruebas."""
     now = time.monotonic() if now is None else now
     wall = time.time() if wall is None else wall
@@ -79,9 +82,17 @@ def activities(c, m, playing, timer_left, now=None, wall=None):
     if au and au.call:
         acts.append({"key": "call", "label": "Llamada", "icon": "call-start-symbolic", "accent": "green",
                      "page": "home", "tip": f"{au.call} · {fmt_secs(now - au.call_since)}"})
+    waiting = list(c.agent_wait.waiting.values()) if c.feature("agent_wait") else []
+    for key in dict.fromkeys(w["agent"] for w in waiting):
+        mine = [w for w in waiting if w["agent"] == key]
+        ask = any(w["why"] == "ask" for w in mine)
+        acts.append({"key": "wait-" + key, "label": AGENTS[key][0], "icon": AGENTS[key][1], "page": "agents",
+                     "accent": "orange" if ask else "green", "progress": 1.0, "action": c.go_agent,
+                     "tip": ("te está esperando" if ask else "terminó") + "".join(f" · {w['name']}" for w in mine if w["name"])})
     if playing:
         acts.append({"key": "media", "label": "Música", "icon": "audio-x-generic-symbolic", "accent": "green",
                      "page": "home", "art": c.art,
+                     "progress": min(1.0, m["position"] / m["length"]) if m.get("length") else None,
                      "tip": f"{m['title']} · {m.get('artist') or ''}".rstrip(" ·")})
     p = c.pomo
     if p.active:
@@ -119,6 +130,19 @@ def activities(c, m, playing, timer_left, now=None, wall=None):
         acts.append({"key": "timer", "label": "Temporizador", "icon": "alarm-symbolic", "accent": "orange",
                      "page": "timer", "progress": 1 - timer_left / max(1, c.timer_total),
                      "tip": fmt_secs(timer_left)})
+    for (slug, branch), it in c.ci.active() if c.feature("ci") else ():
+        acts.append({"key": f"ci-{slug}", "label": "CI", "icon": "emblem-synchronizing-symbolic", "accent": "orange",
+                     "page": "github", "progress": it["done"] / it["total"],
+                     "tip": f"{slug.split('/')[-1]} · {branch} · {it['done']} de {it['total']}"})
+    busy = {w["agent"] for w in waiting}          # ya tienen su burbuja de espera
+    for key in [k for k in c.agents.running if k not in busy] if c.feature("agents") else ():
+        name, ic, _exes = AGENTS[key]
+        lim = session_limit(c.agents.data.get(key + "_limits"), wall)
+        used = lim["used_percent"] if lim else None
+        acts.append({"key": "agent-" + key, "label": name, "icon": ic, "page": "agents",
+                     "accent": None if used is None else "red" if used >= 95 else "orange" if used >= WARN_AT else "green",
+                     "progress": None if used is None else used / 100,
+                     "tip": "en marcha" if used is None else f"sesión al {used:.0f} %"})
     return acts
 
 
@@ -126,25 +150,26 @@ class BubblesMixin:
     """Widgets y dibujo de las burbujas de actividades al lado de la píldora (los usa IslandWindow)."""
     # color del anillo de progreso según el acento de la actividad
     RING = {"orange": (1.0, 0.62, 0.04), "green": (0.19, 0.82, 0.35), "red": (1.0, 0.27, 0.23),
-            "blue": (0.04, 0.52, 1.0), None: (1.0, 1.0, 1.0)}
+            "blue": (0.04, 0.52, 1.0), None: (0.6, 0.6, 0.62)}
 
     def _bubble_rects(self, w, h):
         """(x, y) de la esquina de cada burbuja, alineadas al final de la ventana."""
         return bubble_rects(len(self.bubbles), w, h, self.vertical)
 
     def _draw_bubbles(self, cr, w, h):
+        skin = self.core.skin
         for (x, y), act in zip(self._bubble_rects(w, h), self.bubbles):
-            cx, cy, r = x + H / 2, y + H / 2, H / 2
+            cx, cy, r = x + BUB / 2, y + BUB / 2, BUB / 2
             cr.arc(cx, cy, r, 0, 2 * math.pi)
-            cr.set_source_rgb(0, 0, 0)
+            cr.set_source_rgba(*skin.fill[0], skin.alpha)
             cr.fill_preserve()
-            cr.set_source_rgba(1, 1, 1, 0.07)
+            cr.set_source_rgba(*skin.edge[-1])
             cr.set_line_width(1)
             cr.stroke()
             prog = act.get("progress")
             if prog is not None:
                 cr.set_line_width(2.5)
-                cr.set_source_rgba(1, 1, 1, 0.12)
+                cr.set_source_rgba(*rgb(skin.fg), 0.14)
                 cr.arc(cx, cy, r - 3, 0, 2 * math.pi)
                 cr.stroke()
                 cr.set_source_rgb(*self.RING.get(act.get("accent"), self.RING[None]))
@@ -177,7 +202,7 @@ class BubblesMixin:
         else:
             self.bub_box.set_margin_start(BUB_GAP if acts else 0)
             self.bub_box.set_margin_top(0)
-        self._bub_ext = len(acts) * (H + BUB_GAP)
+        self._bub_ext = len(acts) * (BUB + BUB_GAP)
         self.queue_draw()
 
     def _bubble_at(self):
@@ -188,8 +213,9 @@ class BubblesMixin:
             x, y = self._pointer()
         except (AttributeError, TypeError):
             return None
+        x, y = x - self.pad[0], y - self.pad[1]
         w, h = self.cur
         for i, (bx, by) in enumerate(self._bubble_rects(w, h)):
-            if bx - BUB_GAP / 2 <= x <= bx + H + BUB_GAP / 2 and by - BUB_GAP / 2 <= y <= by + H + BUB_GAP / 2:
+            if bx - BUB_GAP / 2 <= x <= bx + BUB + BUB_GAP / 2 and by - BUB_GAP / 2 <= y <= by + BUB + BUB_GAP / 2:
                 return i
         return None

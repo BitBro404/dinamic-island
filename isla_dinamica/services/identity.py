@@ -240,10 +240,11 @@ class IdentityVerifier:
         if not self.available() or not faces:
             return "unknown", None
         try:
-            templates = self.gallery.templates
+            import numpy as np
+            templates = [np.asarray(t, dtype=np.float32).reshape(1, -1) for t in self.gallery.templates]
             best_score, best_feature = -1.0, None
             for face in faces:
-                feature = rec.feature(rec.alignCrop(frame, face))
+                feature = rec.feature(rec.alignCrop(frame, _box(face)))
                 score = max(float(rec.match(feature, t, 0)) for t in templates)
                 if score > best_score:
                     best_score, best_feature = score, feature
@@ -266,10 +267,16 @@ class IdentityVerifier:
             return None
         try:
             face = max(faces, key=lambda f: float(f[2]) * float(f[3]))
-            return rec.feature(rec.alignCrop(frame, face))
+            return rec.feature(rec.alignCrop(frame, _box(face)))
         except Exception as e:
             self.error = str(e)
             return None
+
+
+def _box(face):
+    """El detector da listas de floats (viajan en JSON); alignCrop de OpenCV exige un array numpy."""
+    import numpy as np
+    return np.asarray(face, dtype=np.float64)
 
 
 def decide(identity, detected, busy=False, enrolled=False):

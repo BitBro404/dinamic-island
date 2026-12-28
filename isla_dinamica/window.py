@@ -4,8 +4,9 @@ import time
 from gi.repository import GLib, Gdk, Gtk
 
 from .services.media import Volume
-from .ui.style import BUB_GAP, BUB_MAX, H
-from .ui.widgets.art import Art, GREEN, vivid_color
+from .ui.style import BUB, BUB_GAP, BUB_MAX, H, HOVER_DELAY, TABS_ORDER
+from .ui.tab import tab_shows
+from .ui.widgets.art import Art, vivid_color
 from .util.fmt import hm
 from .pages import PAGE_CLASSES
 from .ui.pill import PillState, pick_pill
@@ -56,11 +57,12 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         self._nav_t = 0.0           # cuándo se cambió de página por última vez
         self._inside = False        # ratón dentro de la ventana (según enter/leave)
         self._acts = []             # actividades en curso (grabación, descarga, música, pomodoro…)
-        self._shown = set()         # las que muestra la píldora; el resto va en burbujas
-        self.bubbles = []           # actividades que se ven como burbujas
+        self.peek = False           # ratón sobre la burbuja de la música: se ven título y controles
+        self.bubbles = []           # las que se ven como burbujas (si no caben, «+N»)
         self._bub_ext = 0           # largo que ocupan las burbujas (ancho u alto según orientación)
-        self.pad = (0, 0, 0, 0)     # espacio alrededor para la sombra de las notificaciones (izq, arr, der, abj)
+        self.pad = (0, 0, 0, 0)     # espacio para las esquinas cóncavas y la sombra (izq, arr, der, abj)
         self._card_rgb = (0.35, 0.45, 0.95)
+        self._tab_idx = 0           # página de TABS_ORDER a la que se llegó con las flechas
 
         ev = Gtk.EventBox()
         ev.set_visible_window(False)
@@ -83,6 +85,8 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         # contraseña Wi-Fi, búsqueda del clima). En layer-shell no hace nada (ON_DEMAND ya lo hace).
         self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self.connect("button-press-event", lambda *_: self.placement.focus() or False)
+        self.add_events(Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("key-press-event", self._on_key)
         ev.connect("button-release-event", self._on_click)
         self.add(ev)
 
@@ -97,9 +101,11 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         self.bub_widgets = []
         for i in range(BUB_MAX + 1):          # +1: la burbuja «+N» de las tareas que no caben
             st = Gtk.Stack()
-            st.set_size_request(H, H)
+            st.set_size_request(BUB, BUB)
+            st.set_halign(Gtk.Align.CENTER)
+            st.set_valign(Gtk.Align.CENTER)
             img = Gtk.Image()
-            art = Art(20, 10)
+            art = Art(24, 12)
             art.set_halign(Gtk.Align.CENTER)
             st.add_named(img, "icon")
             st.add_named(art, "art")
@@ -117,8 +123,9 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         self.outer.pack_start(self.bub_box, False, False, 0)
         ev.add(self.outer)
 
-        for name, builder in (("compact", self._build_compact), ("card", self._build_card),
-                              ("alert", self._build_alert)):
+        for name, builder in (("compact", self._build_compact), ("note", self._build_note),
+                              ("media", self._build_media), ("card", self._build_card),
+                              ("alert", self._build_alert), ("tab", Gtk.Box), ("look", self._build_look)):
             self.stack.add_named(builder(), name)
         # páginas: un objeto por clase de pages/, que recibe esta ventana como «host» (composición)
         self.page_objs = [cls(self) for cls in PAGE_CLASSES]
@@ -194,28 +201,17 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
 
     def _natural(self, name, width):
         child = self.stack.get_child_by_name(name)
-        if name == "compact":
+        if name == "note" or (name == "compact" and not self.vertical):
             return child.get_preferred_width()[1]
         return child.get_preferred_height_for_width(width)[1]
 
     def _show(self, name, size):
-        if name == "compact":
-            p = self.core.privacy
-            dev = self.core.dev.pending and (self.core.feature("github") or self.core.feature("git"))
-            self.c_dots.set_state(p.cam, p.mic, dev)
-            self.c_dots.set_visible(bool(p.cam or p.mic or dev))
-            if (p.cam or p.mic or dev) and not self.vertical:
-                size = (size[0] + self.c_dots.count() * 12 + 6, size[1])   # sitio para los puntos
-        if name == "compact" and self.vertical:
-            nat = self.c_box.get_preferred_height_for_width(H)[1]
-            low = 150 if self.c_center.get_visible_child_name() == "level" else 84
-            size = (H, max(low, min(300, nat + 4)))
         self._set_pad(name == "card")
-        bub = bubble_slots(self._acts, self._shown, BUB_MAX, self.core.feature("bub_more")) \
+        bub = bubble_slots(self._acts, (), BUB_MAX, self.core.feature("bub_more")) \
             if name == "compact" else []
         if [a["key"] for a in bub] != [a["key"] for a in self.bubbles] or bub:
             self._set_bubbles(bub)
-        ext = len(bub) * (H + BUB_GAP)
+        ext = len(bub) * (BUB + BUB_GAP)
         size = (size[0], size[1] + ext) if self.vertical else (size[0] + ext, size[1])
         size = (int(size[0]), int(size[1]))
         if name != self.view:
@@ -240,7 +236,7 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
             return False          # recién soltada tras arrastrar: no abrir
         if self._hover_src:
             GLib.source_remove(self._hover_src)
-        self._hover_src = GLib.timeout_add(110, self._set_hover, True)
+        self._hover_src = GLib.timeout_add(HOVER_DELAY, self._set_hover, True)
         return False
 
     def _on_leave(self, _w, ev):
@@ -280,16 +276,23 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         if value and bubble is not None:
             if not 0 <= bubble < len(self.bubbles):
                 return False
+            if self.bubbles[bubble].get("action"):
+                self.bubbles[bubble]["action"]()
+                return False
             self.page = self.bubbles[bubble]["page"]
             self._nav_t = time.monotonic()
             self._opened(self.page)
         if value and not self.hover:
-            if bubble is None and self._bubble_at() is not None:
+            i = self._bubble_at() if bubble is None else None
+            if i is not None:
+                if self.bubbles[i].get("key") == "media":
+                    self.peek = True
+                    self.refresh()
                 return False          # sobre una burbuja: solo tooltip, la isla sigue compacta
             self.core.radios.refresh()
             ev = self.core.event
             self.card_hold = bool(self.view == "card" and ev and time.monotonic() < ev["until"])
-        self.hover = value
+        self.hover, self.peek = value, False
         if not value:
             if self.card_hold and self.core.event:
                 # al salir de la notificación, darle unos segundos más antes de cerrarla
@@ -302,10 +305,17 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         self.refresh()
         return False
 
+    def _cycle_tab(self, step):
+        """← / →: la página anterior o siguiente de TABS_ORDER (se saltan las que no existen)."""
+        tabs = [t for t in TABS_ORDER if t in self.specs]
+        cur = tabs.index(self.page) if self.page in tabs else self._tab_idx % len(tabs)
+        self._tab_idx = (cur + step) % len(tabs)
+        self.go(tabs[self._tab_idx])
+
     def _tap(self):
         """Clic (pulsar y soltar sin arrastrar) visto por el gesto: en la vista compacta, burbuja →
         su página; píldora → Inicio. En las demás vistas el clic es de sus propios botones."""
-        if self.view != "compact":
+        if self.view not in ("compact", "tab"):
             return
         self._tap_t = time.monotonic()
         i = self._bubble_at()
@@ -343,7 +353,7 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
             act()
             self.core.refresh()
             return True
-        if self.view == "compact":
+        if self.view in ("compact", "tab"):
             if self._tapped():
                 return True
             i = self._bubble_at()
@@ -354,7 +364,7 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
         return False
 
     def _on_scroll(self, _w, ev):
-        if self.view in ("compact", "card") and ev.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
+        if self.view in ("compact", "note", "media", "card") and ev.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
             Volume.step(ev.direction == Gdk.ScrollDirection.UP)
             return True
         return False
@@ -383,12 +393,9 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
                 c.audio.detail_until = time.monotonic() + 1.5     # espectro detallado para el reproductor
         self._acts = activities(c, m, playing, timer_left)
         akeys = {a["key"] for a in self._acts}
-        self._shown = set()
         if c.art is not self._eq_art:             # color de las barras y del brillo según la carátula
             self._eq_art = c.art
             self._art_color = vivid_color(c.art)
-        self.c_eq.color = self._art_color if playing else GREEN
-        self.c_art.set_pixbuf(c.art)
 
         state = PillState(
             alert=bool(c.alert_until and now < c.alert_until),
@@ -396,13 +403,30 @@ class IslandWindow(PillViewMixin, BubblesMixin, PaintMixin, DockMixin, Gtk.Windo
             hover=self.hover,
             presence_warning=c.feature("presence") and c.presence.state == "warning",
             event=bool(c.event and now < c.event["until"]),
-            activities=frozenset(akeys), playing=playing, pomodoro=c.pomo.active,
-            recording=c.recorder.active, timer=timer_left is not None)
-        eq_on = bool(getattr(self, "_pill_" + pick_pill(state))(c, now, m, timer_left))
+            activities=frozenset(akeys), playing=playing, peek=bool(self.peek and m),
+            tab=self._tab_mode(), event_tab=tab_shows(c.event),
+            look=c.presence.look_now() if c.feature("presence") else None)
+        getattr(self, "_pill_" + pick_pill(state))(c, now, m, timer_left)
         if c.alert_until and now >= c.alert_until:
             c.alert_until = None
-        self.c_eq.set_playing(eq_on)
-        self._set_glow(eq_on and self.view == "compact" and c.feature("audio") and c.audio.levels is not None)
+        self._set_glow(playing and self.view == "compact" and c.feature("audio") and c.audio.levels is not None)
+        return False
+
+    def _tab_mode(self):
+        """¿Escondida en la lengüeta? No mientras se arrastra: se ve la píldora, que no se escapa del puntero."""
+        return self.core.feature("tab_hide") and not (self.drag and self.drag["moving"])
+
+    def _on_key(self, _w, ev):
+        """Con la isla abierta y el foco en ella: ← / → cambian de página y Esc la esconde. Si se está
+        escribiendo (Wi-Fi, ciudad…) las teclas son del campo de texto."""
+        if not self.hover or self.typing():
+            return False
+        if ev.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self._cycle_tab(-1 if ev.keyval == Gdk.KEY_Left else 1)
+            return True
+        if ev.keyval == Gdk.KEY_Escape:
+            self._set_hover(False)
+            return True
         return False
 
     def typing(self):

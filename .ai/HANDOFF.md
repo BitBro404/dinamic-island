@@ -1,5 +1,13 @@
 # Handoff
 
+## Isla Dinámica 1.0 (2026-12-28)
+
+- Rama `rust`: tareas 1 a 7 de `.ai/plans/2026-12-28-version-1.0.md` hechas y con commit local. Sin push.
+- KDE y «Mi día» tienen su propio commit. ClickUp está en la rama local `wip/clickup`.
+- Próximo paso: prueba a mano del usuario y permiso para push, fusión del PR n.º 1 y etiqueta `v1.0.0`.
+
+## Versión Python (rama `main`, 2026-11-22)
+
 ## Solicitud y objetivo
 «Actualiza las docs y prepara el commit final» para la tarea de identidad facial del sensor de presencia
 (aprobada antes con «si»). Se documenta y se deja todo listo para el commit; el push lo hace el usuario.

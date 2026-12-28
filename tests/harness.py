@@ -97,7 +97,7 @@ def main():
                     i = int(name[6:] or 1) - 1
                     if len(win.bubbles) > i:
                         bx, by = win._bubble_rects(*win.cur)[i]
-                        win._pointer = lambda bx=bx, by=by: (bx + 17, by + 17)
+                        win._pointer = lambda bx=bx, by=by: (bx + 17 + win.pad[0], by + 17 + win.pad[1])
                         win._set_hover(True, bubble=i)
                         del win._pointer
                 else:
