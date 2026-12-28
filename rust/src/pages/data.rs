@@ -324,12 +324,36 @@ pub struct DayRow {
     pub secs: f64,
     pub done: bool,
     pub current: bool,
+    /// Enlace de la tarea en su servicio.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DayInfo {
     pub running: bool,
     pub rows: Vec<DayRow>,
+    /// `None` con la función apagada.
+    pub clickup: Option<ClickupInfo>,
+}
+
+/// Una tarea de ClickUp que aún no está en tu día.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClickRow {
+    pub id: String,
+    pub name: String,
+    pub sub: String,
+    pub accent: Option<&'static str>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClickupInfo {
+    pub rows: Vec<ClickRow>,
+    /// «hace 3 min», «Sincronizando…».
+    pub note: String,
+    pub error: Option<String>,
+    /// Lo que se dice si no hay filas.
+    pub empty: &'static str,
 }
 
 /// Lo que publican los servicios de herramientas para sus páginas.

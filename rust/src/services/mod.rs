@@ -1,5 +1,6 @@
 //! Servicios de sondeo de la isla. Todos comparten el mismo `Poller`.
 
+pub mod clickup;
 pub mod clipboard;
 pub mod daytasks;
 pub mod exec;

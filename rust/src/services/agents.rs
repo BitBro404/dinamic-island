@@ -37,8 +37,8 @@ pub fn name_of(key: &str) -> (&'static str, &'static str) {
 /// Clave del agente de una línea de órdenes, o `None`.
 pub fn agent_of(argv: &[String]) -> Option<&'static str> {
     let first = argv.first()?;
-    if argv.iter().any(|a| a.contains("--type=") || a == "/usage") {
-        return None; // auxiliares de Electron y la consulta de cuota de la propia isla
+    if argv.iter().any(|a| a.contains("--type=") || a == "/usage" || a == crate::services::clickup::TOOL) {
+        return None; // auxiliares de Electron y las consultas de la propia isla (cuota y ClickUp)
     }
     let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
     let mut exe = base(first.split(" --").next().unwrap_or(first));
@@ -822,6 +822,11 @@ pub fn claude_sessions(root: &Path, proc: &Path) -> Vec<(String, &'static str, S
         if !proc.join(pid.to_string()).exists() {
             continue;
         }
+        // la consulta de ClickUp de la isla no es una sesión tuya
+        let cmdline = fs::read(proc.join(pid.to_string()).join("cmdline")).unwrap_or_default();
+        if String::from_utf8_lossy(&cmdline).contains(crate::services::clickup::TOOL) {
+            continue;
+        }
         let cwd = d.get("cwd").and_then(Value::as_str).unwrap_or("");
         let name = d
             .get("name")
@@ -973,7 +978,8 @@ pub fn quota_lines(l: &Limit, now: f64, h24: bool) -> (String, Option<String>, O
 pub fn ago_text(ts: f64, now: f64) -> String {
     let mins = ((now - ts) / 60.0).max(0.0) as i64;
     match mins {
-        0..=59 => format!("hace {mins} min"),
+        0 => "ahora mismo".into(),
+        1..=59 => format!("hace {mins} min"),
         60..=1439 => format!("hace {} h", mins / 60),
         _ => {
             let d = mins / 1440;

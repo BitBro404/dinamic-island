@@ -140,6 +140,7 @@ fn registro_de_16_paginas_y_29_features() {
             "downloads",
             "reminders",
             "day_tasks",
+            "clickup",
             "fx",
             "git",
             "presence",
@@ -157,7 +158,7 @@ fn registro_de_16_paginas_y_29_features() {
             "bub_more",
         ]
     );
-    assert_eq!(FEATURES.len(), 31);
+    assert_eq!(FEATURES.len(), 32);
     assert_eq!(FEATURES[1].title, "Hora en formato 24 h");
     assert_eq!(
         FEATURES[1].desc,

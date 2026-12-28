@@ -28,9 +28,9 @@ const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 30] = [
+const READY: [&str; 31] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "day_tasks", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "day_tasks", "clickup", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1475,6 +1475,10 @@ struct DayView {
     entry: gtk::Entry,
     list: List<DayInfo>,
     subs: RefCell<Vec<Label>>,
+    click: gtk::Box,
+    click_note: Label,
+    click_error: Label,
+    click_list: List<(Vec<ClickRow>, &'static str)>,
 }
 
 impl DayView {
@@ -1494,8 +1498,39 @@ impl DayView {
         });
         frame.add(&entry);
         let list = List::new(2);
-        frame.add(&scroller(&list.area, 300));
-        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default() }
+        let click = vbox(2);
+        click.set_margin_top(8);
+        let head = gtk::Box::new(Orientation::Horizontal, 8);
+        head.pack_start(&label("CLICKUP", Some("section")), true, true, 0);
+        head.pack_end(&icon_button("view-refresh-symbolic", "Sincronizar ClickUp", cmd, Cmd::ClickupSync), false, false, 0);
+        let click_note = plain("", "dim small");
+        head.pack_end(&click_note, false, false, 0);
+        click.pack_start(&head, false, false, 0);
+        let click_error = plain("", "orange small");
+        click_error.set_line_wrap(true);
+        click_error.set_xalign(0.0);
+        click.pack_start(&click_error, false, false, 0);
+        let click_list = List::new(2);
+        click.pack_start(&click_list.area, false, false, 0);
+        // la función y el error mandan, no el `show_all` del panel
+        for w in [click.upcast_ref::<Widget>(), click_error.upcast_ref()] {
+            w.show_all();
+            w.set_no_show_all(true);
+            w.hide();
+        }
+        let body = vbox(0);
+        body.pack_start(&list.area, false, false, 0);
+        body.pack_start(&click, false, false, 0);
+        frame.add(&scroller(&body, 400));
+        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), click, click_note, click_error, click_list }
+    }
+}
+
+impl DayView {
+    /// Clic en la fila: abre la tarea en su servicio.
+    fn open(&self, url: &Option<String>) -> Option<Box<dyn Fn()>> {
+        let (cmd, url) = (self.cmd.clone(), url.clone()?);
+        Some(Box::new(move || send(&cmd, Cmd::OpenWeb(url.clone()))))
     }
 }
 
@@ -1511,6 +1546,7 @@ impl View for DayView {
         // el tiempo cambia cada segundo: se actualiza en su sitio y la lista solo se rehace si cambia lo demás
         let mut still = c.day.clone();
         still.rows.iter_mut().for_each(|t| t.secs = 0.0);
+        still.clickup = None; // tiene su propia lista
         let subs = &self.subs;
         self.list.fill(still, |d, add| {
             subs.borrow_mut().clear();
@@ -1528,7 +1564,7 @@ impl View for DayView {
                 }
                 put("edit-delete-symbolic", "Borrar", Cmd::DayDel(t.id.clone()));
                 let accent = t.current.then_some(if on { "green" } else { "orange" });
-                let r = row("document-edit-symbolic", &t.text, "", accent, None, Some(ctl.upcast_ref()));
+                let r = row("document-edit-symbolic", &t.text, "", accent, self.open(&t.url), Some(ctl.upcast_ref()));
                 subs.borrow_mut().extend(find_dim(r.upcast_ref()));
                 add(r.upcast_ref());
             }
@@ -1551,6 +1587,20 @@ impl View for DayView {
                 l.set_text(&sub);
             }
         }
+        self.click.set_visible(c.day.clickup.is_some());
+        let Some(k) = &c.day.clickup else { return };
+        self.click_note.set_text(&k.note);
+        self.click_error.set_text(k.error.as_deref().unwrap_or_default());
+        self.click_error.set_visible(k.error.is_some());
+        self.click_list.fill((k.rows.clone(), k.empty), |(rows, none), add| {
+            for t in rows {
+                let go = icon_button("media-playback-start-symbolic", "Empezar", &self.cmd, Cmd::ClickupStart(t.id.clone()));
+                add(row("view-list-symbolic", &t.name, &t.sub, t.accent, self.open(&t.url), Some(go.upcast_ref())).upcast_ref());
+            }
+            if rows.is_empty() && !none.is_empty() {
+                add(&empty(none));
+            }
+        });
     }
 }
 

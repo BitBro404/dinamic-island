@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::core::{ArtState, AudioSnapshot, CoreState, PomoSnapshot, PrivacySnapshot, WeatherNow};
 use crate::events::{EventRouter, EventSink, Notice, Soon};
 use crate::fmt::fecha_actual;
-use crate::pages::data::{BtDevice, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
+use crate::pages::data::{BtDevice, ClickRow, ClickupInfo, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
 use crate::services::weather;
 use crate::services::agents;
 use crate::services::longcmd;
@@ -30,6 +30,7 @@ use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
+use crate::services::clickup::{self, Feed};
 use crate::services::daytasks::{self, DayTasks};
 use crate::services::exec;
 use crate::services::{downloads, drives, memrelief, network, sysmon};
@@ -287,6 +288,7 @@ pub struct Runtime {
     pomo: Pomodoro,
     reminders: Store,
     day: DayTasks,
+    clickup: Feed,
     /// Recordatorios que ya sonaron en la última hora (texto, cuándo).
     fired: Vec<(String, f64)>,
     history: History,
@@ -361,6 +363,7 @@ impl Runtime {
             pomo,
             reminders: Store::load(config_dir),
             day: DayTasks::load(config_dir),
+            clickup: Feed::load(config_dir),
             fired: Vec::new(),
             history: History::new(),
             net_prev: None,
@@ -492,6 +495,7 @@ impl Runtime {
             (60_000, Self::scan_units),
             (300_000, Self::scan_disks),
             (60_000, Self::check_hosts),
+            (15_000, |rt: &mut Self| rt.refresh_clickup(false)),
         ] {
             let weak = Rc::downgrade(me);
             let mut p = Poller::glib(move || {
@@ -1221,6 +1225,10 @@ impl Runtime {
                 self.day.pause(epoch());
                 self.publish_tools();
             }
+            "clickup" => {
+                self.refresh_clickup(on);
+                self.publish_tools();
+            }
             "downloads" => self.scan_downloads(),
             "netmon" => {
                 self.first_status = true; // lo que cambió mientras estaba apagada no es noticia
@@ -1513,8 +1521,8 @@ impl Runtime {
                 self.core.borrow_mut().changed("reminders");
             }
             Cmd::DayStart(text) => {
-                let ctx = self.git.active.as_deref().and_then(|p| crate::dev::context::context(&self.git.repos, p, &[]));
-                self.day.start(&text, ctx.map(|c| (c.name, c.branch)), epoch());
+                let ctx = self.context_now();
+                self.day.start(&text, ctx, epoch());
                 self.publish_tools();
             }
             Cmd::DayToggle => {
@@ -1537,6 +1545,14 @@ impl Runtime {
                 self.day.remove(&id, epoch());
                 self.publish_tools();
             }
+            Cmd::ClickupStart(id) => {
+                if let Some(t) = self.clickup.list.tasks.iter().find(|t| t.id == id).cloned() {
+                    let ctx = self.context_now();
+                    self.day.start_from(&format!("clickup:{id}"), t.url, &t.name, ctx, epoch());
+                    self.publish_tools();
+                }
+            }
+            Cmd::ClickupSync => self.refresh_clickup(true),
             Cmd::DayCopy => self.copy_day(),
             Cmd::Copy(text) => {
                 gio::spawn_blocking(move || copy_text(&text));
@@ -1866,8 +1882,79 @@ impl Runtime {
             secs: t.secs_on(&today).floor(),
             done: t.done_at.is_some(),
             current: Some(&t.id) == current,
+            url: t.url.clone(),
         };
-        DayInfo { running: self.day.running(), rows: self.day.today(now).into_iter().map(row).collect() }
+        let tasks = self.day.today(now);
+        let clickup = self.core.borrow().is_feature("clickup").then(|| self.clickup_info(&tasks, now));
+        DayInfo { running: self.day.running(), rows: tasks.into_iter().map(row).collect(), clickup }
+    }
+
+    /// (proyecto, rama) en los que trabajas ahora.
+    fn context_now(&self) -> Option<(String, String)> {
+        let p = self.git.active.as_deref()?;
+        crate::dev::context::context(&self.git.repos, p, &[]).map(|c| (c.name, c.branch))
+    }
+
+    /// Las de ClickUp que no están ya en tu día, primero las que vencen antes.
+    fn clickup_info(&self, today: &[&daytasks::Task], now: f64) -> ClickupInfo {
+        let f = &self.clickup;
+        let linked = |id: &str| today.iter().any(|t| t.source.as_deref().and_then(|s| s.strip_prefix("clickup:")) == Some(id));
+        let mut tasks: Vec<_> = f.list.tasks.iter().filter(|t| !linked(&t.id)).collect();
+        tasks.sort_by_key(|t| t.due.unwrap_or(i64::MAX));
+        let rows = tasks.into_iter().map(|t| {
+            let (due, accent) = t.due.map_or((String::new(), None), |d| clickup::due_text(d, now));
+            let sub = [t.status.as_str(), t.list.as_str(), due.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            ClickRow { id: t.id.clone(), name: t.name.clone(), sub, accent, url: t.url.clone() }
+        });
+        let ago = f.at.map(|at| agents::ago_text(at, now));
+        let note = match (f.busy, ago) {
+            (true, _) => "Sincronizando…".into(),
+            (_, Some(ago)) if f.list.more => format!("las 100 más recientes · {ago}"),
+            (_, ago) => ago.unwrap_or_default(),
+        };
+        let empty = match (f.at.is_some(), f.list.tasks.is_empty()) {
+            (false, _) => "",
+            (_, true) => "No tienes tareas abiertas en ClickUp",
+            _ => "Todas están ya en tu día",
+        };
+        ClickupInfo { rows: rows.collect(), note, error: f.error.as_ref().map(clickup::Error::text), empty }
+    }
+
+    /// Pide la lista en otro hilo. `force` (el botón) no espera al turno, pero nunca lanza dos a la vez.
+    fn refresh_clickup(&mut self, force: bool) {
+        let on = { let c = self.core.borrow(); c.is_feature("day_tasks") && c.is_feature("clickup") };
+        if !on || self.day.locked() || self.clickup.busy || !(force || self.clickup.due(epoch())) {
+            return;
+        }
+        let Some(bin) = clickup::find(glib::find_program_in_path("claude"), &glib::home_dir()) else {
+            self.clickup.done(Err(clickup::Error::Failed("No encuentro Claude Code en este equipo".into())), epoch());
+            return self.publish_tools();
+        };
+        self.clickup.busy = true;
+        self.publish_tools();
+        let (mut exclude, weak) = (self.clickup.exclude.clone(), self.weak());
+        glib::MainContext::default().spawn_local(async move {
+            let got = gio::spawn_blocking(move || {
+                // carpeta propia y vacía: Claude no lee instrucciones de ningún proyecto
+                let cwd = glib::user_cache_dir().join("isla-dinamica/clickup");
+                let r = std::fs::create_dir_all(&cwd)
+                    .map_err(|e| clickup::Error::Failed(format!("No se pudo preparar la consulta: {e}")))
+                    .and_then(|()| clickup::fetch(&bin, &cwd, &mut exclude, Duration::from_secs(90)));
+                (r, exclude)
+            })
+            .await;
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            let r = match got {
+                Ok((r, exclude)) => {
+                    rt.clickup.exclude = exclude;
+                    r
+                }
+                Err(_) => Err(clickup::Error::Failed("La consulta se interrumpió".into())),
+            };
+            rt.clickup.done(r, epoch());
+            rt.publish_tools();
+        });
     }
 
     /// Copia el resumen de hoy: los commits se leen en un hilo y las PR son las ya cargadas.

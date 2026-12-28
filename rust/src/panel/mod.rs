@@ -50,6 +50,9 @@ pub enum Cmd {
     DayDone,
     DayResume(String),
     DayDel(String),
+    /// Empieza la tarea de ClickUp con ese id, o sigue con ella.
+    ClickupStart(String),
+    ClickupSync,
     /// Copia el resumen de hoy.
     DayCopy,
     Copy(String),
