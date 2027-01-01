@@ -2,6 +2,7 @@
 
 use crate::ui::skins::{self, Rgb};
 use gtk::cairo::{Context, LineCap, LinearGradient};
+use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -133,6 +134,9 @@ pub fn draw(cr: &Context, kind: &str, (w, h): (f64, f64), value: Option<f64>, t:
     }
 }
 
+/// Fracción elegida y si ya se soltó el botón.
+type OnSeek = Box<dyn Fn(f64, bool)>;
+
 struct Inner {
     area: gtk::DrawingArea,
     /// Dibujo fijo (las muestras de «Temas»); si no, el elegido.
@@ -142,7 +146,15 @@ struct Inner {
     hot: Cell<bool>,
     time: Cell<f64>,
     tick: RefCell<Option<glib::SourceId>>,
+    on_seek: RefCell<Option<OnSeek>>,
+    /// Se puede mover ahora mismo: muestra el tirador.
+    seekable: Cell<bool>,
+    /// Posición bajo el ratón mientras se arrastra.
+    drag: Cell<Option<f64>>,
 }
+
+/// Radio del tirador.
+const KNOB: f64 = 5.0;
 
 impl Inner {
     fn kind(&self) -> &'static str {
@@ -154,6 +166,18 @@ impl Inner {
             && self.area.is_mapped()
             && animated(self.kind(), self.value.get())
             && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
+    }
+
+    fn drag_to(&self, x: f64, done: bool) {
+        let at = (x / (self.area.allocated_width() as f64).max(1.0)).clamp(0.0, 1.0);
+        self.drag.set((!done).then_some(at));
+        if done {
+            self.value.set(Some(at));
+        }
+        self.area.queue_draw();
+        if let Some(f) = self.on_seek.borrow().as_ref() {
+            f(at, done);
+        }
     }
 
     /// El reloj vive solo mientras la barra se ve y se mueve.
@@ -205,6 +229,9 @@ impl Bar {
             hot: Cell::new(false),
             time: Cell::new(0.0),
             tick: RefCell::new(None),
+            on_seek: RefCell::default(),
+            seekable: Cell::new(false),
+            drag: Cell::new(None),
         });
         let weak = Rc::downgrade(&me);
         me.area.connect_draw(move |a, cr| {
@@ -212,7 +239,21 @@ impl Bar {
                 let skin = skins::current();
                 let on = if me.hot.get() { skin.accents[0] } else { skin.main[0] };
                 let size = (a.allocated_width() as f64, a.allocated_height() as f64);
-                draw(cr, me.kind(), size, me.value.get(), me.time.get(), on, (skin.fg, 0.18), current().1 as f64);
+                let value = me.drag.get().or(me.value.get());
+                draw(cr, me.kind(), size, value, me.time.get(), on, (skin.fg, 0.18), current().1 as f64);
+                if let (true, Some(v)) = (me.seekable.get(), value) {
+                    let x = (v * size.0).clamp(KNOB + 1.5, (size.0 - KNOB - 1.5).max(KNOB + 1.5));
+                    cr.set_source_rgb(skin.fg.0, skin.fg.1, skin.fg.2);
+                    cr.new_path();
+                    cr.arc(x, size.1 / 2.0, KNOB, 0.0, TAU);
+                    let _ = cr.fill();
+                    if a.has_focus() {
+                        cr.set_source_rgb(on.0, on.1, on.2);
+                        cr.set_line_width(2.0);
+                        cr.arc(x, size.1 / 2.0, KNOB + 0.5, 0.0, TAU);
+                        let _ = cr.stroke();
+                    }
+                }
             }
             glib::Propagation::Stop
         });
@@ -228,6 +269,58 @@ impl Bar {
             keep.borrow_mut().take();
         });
         Self(me)
+    }
+
+    /// Deja elegir la posición con el ratón. `f` recibe cada punto del arrastre y el final.
+    pub fn on_seek(&self, f: impl Fn(f64, bool) + 'static) {
+        *self.0.on_seek.borrow_mut() = Some(Box::new(f));
+        let area = &self.0.area;
+        area.add_events(
+            gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON_RELEASE_MASK | gdk::EventMask::BUTTON1_MOTION_MASK,
+        );
+        let weak = Rc::downgrade(&self.0);
+        area.connect_button_press_event(move |a, e| match weak.upgrade() {
+            Some(me) if e.button() == 1 && me.seekable.get() => {
+                a.grab_focus();
+                me.drag_to(e.position().0, false);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        let weak = Rc::downgrade(&self.0);
+        area.connect_motion_notify_event(move |_, e| {
+            if let Some(me) = weak.upgrade().filter(|me| me.drag.get().is_some()) {
+                me.drag_to(e.position().0, false);
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&self.0);
+        area.connect_button_release_event(move |_, e| match weak.upgrade() {
+            Some(me) if e.button() == 1 && me.drag.get().is_some() => {
+                me.drag_to(e.position().0, true);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+        // si el panel se cierra a mitad del arrastre no se salta
+        let weak = Rc::downgrade(&self.0);
+        area.connect_unmap(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.drag.set(None);
+            }
+        });
+    }
+
+    pub fn set_seekable(&self, on: bool) {
+        if self.0.seekable.replace(on) != on {
+            self.0.area.set_can_focus(on);
+            self.0.drag.set(None);
+            self.0.area.queue_draw();
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.0.drag.get().is_some()
     }
 
     pub fn area(&self) -> &gtk::DrawingArea {

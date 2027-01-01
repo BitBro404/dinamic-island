@@ -85,6 +85,13 @@ este orden de prioridad:
   agentes. Las animadas van a 20 cuadros por segundo, solo mientras se ven, y se detienen si el sistema tiene las
   animaciones apagadas. La que menos gasta es la tradicional.
 
+**Música en Inicio:** se salta a otro punto con clic o arrastre en la barra (al soltar) o con las flechas, de 5 en 5
+segundos, si el reproductor lo permite (`CanSeek`) y dice la duración. Con dos o más reproductores sale una fila para
+elegir cuál se controla; la elección dura hasta que se cierra ese reproductor.
+
+**Salida de audio:** si hay más de una disponible, la flecha junto al volumen las despliega: tarjetas, puertos de una
+misma tarjeta y Bluetooth. Al elegir, lo que ya suena también se mueve. Necesita `pactl`.
+
 **Brillo:** Inicio tiene una barra de brillo bajo la del volumen, del 5 al 100 %. Lo cambia `logind`, sin contraseña.
 Solo sale si la pantalla lo permite (`/sys/class/backlight`): en portátiles, no en monitores externos.
 

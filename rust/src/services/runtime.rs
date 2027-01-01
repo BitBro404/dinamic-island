@@ -28,6 +28,7 @@ use crate::platform::chain::{pick, Tools};
 use crate::platform::clipboard as pclip;
 use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
+use crate::services::audio_out;
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
 use crate::services::clickup::{self, Feed};
@@ -319,6 +320,9 @@ pub struct Runtime {
     bright_next: Option<f64>,
     bus: Option<gio::DBusConnection>,
     last_player: Option<String>,
+    /// Reproductor elegido a mano; se olvida al cerrarse.
+    chosen_player: Option<String>,
+    players: media::Players,
     media_busy: bool,
     art_loading: Option<String>,
     quick_at: Option<Instant>,
@@ -399,6 +403,8 @@ impl Runtime {
             bright_next: None,
             bus: gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok(),
             last_player: None,
+            chosen_player: None,
+            players: Default::default(),
             media_busy: false,
             art_loading: None,
             quick_at: None,
@@ -1322,6 +1328,7 @@ impl Runtime {
                 call: live.call.clone(),
                 call_since: live.call_since,
                 audible: live.audible(),
+                sinks: live.sinks.clone(),
             }
         };
         if !core.meter.live().ready {
@@ -1350,21 +1357,41 @@ impl Runtime {
             return;
         };
         self.media_busy = true;
-        let (weak, last) = (self.weak(), self.last_player.clone());
+        let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
-            let now = media::poll(&bus, last).await;
+            let players = media::poll(&bus).await.unwrap_or_default();
             if let Some(rt) = weak.upgrade() {
-                rt.borrow_mut().publish_media(now);
+                let mut rt = rt.borrow_mut();
+                rt.media_busy = false;
+                rt.players = players;
+                rt.publish_media();
             }
         });
     }
 
-    fn publish_media(&mut self, now: Option<MediaNow>) {
-        self.media_busy = false;
+    /// Manda una orden al reproductor que se ve y lo vuelve a leer enseguida.
+    fn media_call(&self, order: impl FnOnce(&MediaNow) -> Option<(&'static str, Option<glib::Variant>)>) {
+        let core = self.core.borrow();
+        let (Some(bus), Some(m)) = (&self.bus, &core.services.media) else { return };
+        let Some((method, args)) = order(m) else { return };
+        media::command(bus, &m.name, method, args.as_ref());
+        let weak = self.weak();
+        glib::timeout_add_local_once(Duration::from_millis(180), move || {
+            if let Some(rt) = weak.upgrade() {
+                rt.borrow_mut().poll_media();
+            }
+        });
+    }
+
+    fn publish_media(&mut self) {
+        let p = &self.players;
+        self.chosen_player.take_if(|c| !p.open.contains(c));
+        let now = media::pick(p.found.clone(), self.chosen_player.as_deref(), self.last_player.as_deref());
         self.last_player = now.as_ref().map(|m| m.name.clone());
         let mut core = self.core.borrow_mut();
-        if core.services.media != now {
+        if core.services.media != now || core.services.players != p.labels {
             core.services.media = now;
+            core.services.players = p.labels.clone();
             core.changed("media");
         }
         drop(core);
@@ -1453,18 +1480,21 @@ impl Runtime {
     /// Atiende un botón del panel o del vistazo de la música.
     pub fn command(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Media(method) => {
-                let name = self.core.borrow().services.media.as_ref().map(|m| m.name.clone());
-                if let (Some(bus), Some(name)) = (&self.bus, name) {
-                    media::command(bus, &name, method);
-                    let weak = self.weak();
-                    glib::timeout_add_local_once(Duration::from_millis(180), move || {
-                        if let Some(rt) = weak.upgrade() {
-                            rt.borrow_mut().poll_media();
-                        }
-                    });
+            Cmd::Media(method) => self.media_call(|_| Some((method, None))),
+            Cmd::Seek(to) => {
+                self.media_call(|m| media::seek_call(m, to).map(|(method, args)| (method, Some(args))));
+                let mut core = self.core.borrow_mut();
+                if let Some(m) = core.services.media.as_mut().filter(|m| m.can_seek) {
+                    m.position = to;
+                    core.changed("media");
                 }
             }
+            Cmd::Player(name) => {
+                self.chosen_player = Some(name);
+                self.publish_media();
+            }
+            Cmd::Output(out) => self.try_bg("No se pudo cambiar la salida de audio", move || audio_out::set(&out)),
+            Cmd::Measure => self.core.borrow_mut().changed("panel"),
             Cmd::Volume(v) => {
                 self.core.borrow_mut().services.audio.volume = v;
                 // arrastrar la barra manda decenas de valores: solo se aplica el último de cada 40 ms

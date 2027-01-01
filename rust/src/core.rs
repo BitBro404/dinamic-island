@@ -87,6 +87,8 @@ pub struct AudioSnapshot {
     pub call_since: Option<Instant>,
     /// Suena algo de verdad ahora mismo.
     pub audible: bool,
+    /// Salidas a las que se puede mandar el sonido.
+    pub sinks: Vec<crate::services::audio_out::Output>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -119,6 +121,8 @@ pub struct ServiceSnapshot {
     pub reminder: Option<(f64, String)>,
     pub weather: Option<WeatherNow>,
     pub media: Option<MediaNow>,
+    /// Reproductores abiertos (bus y nombre visible); vacío si hay menos de dos.
+    pub players: Vec<(String, String)>,
     pub art: Option<Pixbuf>,
     /// Color de la carátula para las barras y el brillo.
     pub art_color: Rgb,

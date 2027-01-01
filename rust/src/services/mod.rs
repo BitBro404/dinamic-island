@@ -23,6 +23,7 @@ pub mod agents;
 pub mod longcmd;
 pub mod presence_rt;
 pub mod shots;
+pub mod audio_out;
 pub mod audiowatch;
 pub mod media;
 pub mod quick;

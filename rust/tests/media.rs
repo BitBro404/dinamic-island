@@ -4,7 +4,7 @@ use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::glib::{ToVariant, Variant};
 use isla_dinamica::core::{AudioSnapshot, CoreState};
 use isla_dinamica::services::audiowatch::{output_users, Analyzer};
-use isla_dinamica::services::media::{decode_art, parse_player, pick, vivid_color, MediaNow, GREEN};
+use isla_dinamica::services::media::{decode_art, labels, parse_player, pick, seek_call, vivid_color, MediaNow, GREEN};
 use isla_dinamica::services::privacy::mic_users_from_json;
 use isla_dinamica::services::quick::{parse_active, theme_variant};
 use isla_dinamica::ui::bubbles::activities;
@@ -35,6 +35,7 @@ fn lee_lo_que_publica_un_reproductor() {
         [
             ("PlaybackStatus", status.to_variant()),
             ("Position", 50_000_000i64.to_variant()),
+            ("CanSeek", true.to_variant()),
             ("Metadata", meta.to_variant()),
         ]
         .map(|(k, v)| (k.to_string(), v))
@@ -42,7 +43,7 @@ fn lee_lo_que_publica_un_reproductor() {
     };
     let m = parse_player("x", &props("Playing")).expect("suena");
     assert_eq!((m.artist.as_str(), m.length, m.position), ("A, B", 200.0, 50.0));
-    assert!(m.playing);
+    assert!(m.playing && m.can_seek);
     assert!(!parse_player("x", &props("Paused")).expect("en pausa").playing);
     assert!(parse_player("x", &props("Stopped")).is_none());
     assert!(parse_player("x", &HashMap::new()).is_none());
@@ -50,13 +51,40 @@ fn lee_lo_que_publica_un_reproductor() {
 
 #[test]
 fn elige_el_que_suena_y_luego_el_ultimo_usado() {
-    let name = |v, last| pick(v, last).map(|m| m.name);
+    let name = |v, last| pick(v, None, last).map(|m| m.name);
     let found = || vec![player("a", false), player("b", true), player("c", true)];
     assert_eq!(name(found(), Some("a")).as_deref(), Some("b"));
     assert_eq!(name(found(), Some("c")).as_deref(), Some("c"));
     let quiet = vec![player("a", false), player("b", false)];
     assert_eq!(name(quiet, Some("b")).as_deref(), Some("b"));
     assert_eq!(name(vec![], Some("b")), None);
+    let chosen = |c| pick(found(), Some(c), Some("c")).map(|m| m.name);
+    assert_eq!(chosen("a").as_deref(), Some("a"), "el elegido manda aunque esté en pausa");
+    assert_eq!(chosen("cerrado").as_deref(), Some("c"));
+}
+
+#[test]
+fn nombres_de_reproductores_sin_repetir() {
+    let p = |bus: &str, name: &str| (format!("org.mpris.MediaPlayer2.{bus}"), name.to_string());
+    let got = labels(vec![p("a", "Chrome"), p("b", "Chrome"), p("vlc.instance7", " "), p("c", "Chrome")]);
+    let got: Vec<_> = got.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(got, ["Chrome", "Chrome 2", "vlc", "Chrome 3"]);
+}
+
+#[test]
+fn salta_solo_si_el_reproductor_deja() {
+    let m = |track: &str| MediaNow { track: track.into(), can_seek: true, ..player("a", true) };
+    let args = |m: &MediaNow, to| seek_call(m, to).map(|(k, v)| (k, v.print(false)));
+    let ok = m("/org/pista/1");
+    assert_eq!(args(&ok, 90.0), Some(("SetPosition", "('/org/pista/1', 90000000)".into())));
+    assert_eq!(args(&ok, -5.0).unwrap().1, "('/org/pista/1', 0)");
+    assert_eq!(args(&ok, 999.0).unwrap().1, "('/org/pista/1', 199000000)", "nunca el final exacto");
+    for sin_pista in ["", "no es ruta", "/org/mpris/MediaPlayer2/TrackList/NoTrack"] {
+        assert_eq!(args(&m(sin_pista), 40.0), Some(("Seek", "(-10000000,)".into())));
+    }
+    assert!(args(&MediaNow { can_seek: false, ..ok.clone() }, 9.0).is_none());
+    assert!(args(&MediaNow { length: 0.0, ..ok.clone() }, 9.0).is_none(), "directo");
+    assert!(args(&ok, f64::NAN).is_none());
 }
 
 #[test]

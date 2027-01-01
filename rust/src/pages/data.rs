@@ -14,6 +14,9 @@ pub struct Media {
     pub album: String,
     pub position: f64,
     pub length: f64,
+    /// Nombre en el bus: el botón marcado en la lista de reproductores.
+    pub player: String,
+    pub can_seek: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -376,6 +379,8 @@ pub struct LiveCtx {
     pub clock24: bool,
     pub media: Option<Media>,
     pub playing: bool,
+    pub players: Vec<(String, String)>,
+    pub sinks: Vec<crate::services::audio_out::Output>,
     pub timer_left: Option<f64>,
     pub battery: Battery,
     pub volume: Volume,

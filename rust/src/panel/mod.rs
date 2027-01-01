@@ -10,6 +10,13 @@ pub mod ui;
 pub enum Cmd {
     /// Orden MPRIS: «Previous», «PlayPause» o «Next».
     Media(&'static str),
+    /// Ir a ese segundo de la canción.
+    Seek(f64),
+    /// Nombre en el bus del reproductor elegido.
+    Player(String),
+    Output(crate::services::audio_out::Output),
+    /// Algo se desplegó dentro de la página: volver a medir el panel.
+    Measure,
     Volume(f64),
     Mute,
     /// Ajuste rápido (`services::quick::toggle`).
@@ -269,8 +276,12 @@ pub fn live_ctx(core: &CoreState, now: f64, battery: Battery) -> LiveCtx {
             album: m.album.clone(),
             position: m.position,
             length: m.length,
+            player: m.name.clone(),
+            can_seek: m.can_seek,
         }),
         playing: s.media.as_ref().is_some_and(|m| m.playing),
+        players: s.players.clone(),
+        sinks: audio.sinks.clone(),
         wifi: WifiInfo {
             enabled: q.wifi == Some(true),
             active: q.wifi_active.clone(),

@@ -90,6 +90,116 @@ fn brillo_en_inicio() {
     assert!(*got.borrow() == [Cmd::Brightness(0.7)]);
 }
 
+/// Ratón simulado sobre la barra del reproductor.
+fn raton(area: &gtk::DrawingArea, kind: gtk::gdk::EventType, x: f64) {
+    use gtk::glib::translate::ToGlibPtr;
+    let mut e = gtk::gdk::Event::new(kind);
+    let win = area.window().expect("barra sin ventana");
+    // los enlaces de GTK3 no dejan rellenar un evento sin esto
+    unsafe {
+        let raw: *mut gtk::gdk::ffi::GdkEvent = gtk::glib::translate::ToGlibPtrMut::to_glib_none_mut(&mut e).0;
+        (*raw).any.window = win.to_glib_full();
+        if kind == gtk::gdk::EventType::MotionNotify {
+            (*raw).motion.x = x;
+        } else {
+            (*raw).button.x = x;
+            (*raw).button.button = 1;
+        }
+    }
+    area.event(&e);
+}
+
+fn reproductor_salta_y_elige() {
+    use gtk::gdk::EventType::{ButtonPress, ButtonRelease, MotionNotify};
+    use isla_dinamica::pages::data::Media;
+    use isla_dinamica::services::audio_out::Output;
+    let p = Panel::new();
+    let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let g = got.clone();
+    p.on_cmd(move |c| g.borrow_mut().push(c));
+    let win = gtk::OffscreenWindow::new();
+    win.set_default_size(460, 600);
+    win.add(&p.root);
+    win.show_all();
+    let media = |can_seek, length| Media { title: "Tema".into(), position: 50.0, length, can_seek, player: "b".into(), ..Default::default() };
+    let two = vec![("a".to_string(), "Elisa".to_string()), ("b".to_string(), "Chrome".to_string())];
+    let mut c = ctx();
+    (c.media, c.players) = (Some(media(true, 200.0)), two);
+    p.render(&c);
+    while gtk::events_pending() {
+        gtk::main_iteration();
+    }
+    let mut areas = Vec::new();
+    dibujos(p.home.root.upcast_ref(), &mut areas);
+    let bar = areas.iter().find(|a| a.can_focus()).expect("la barra debe aceptar el foco");
+    let w = bar.allocated_width() as f64;
+    raton(bar, ButtonPress, w * 0.25);
+    raton(bar, MotionNotify, w * 0.5);
+    p.render(&c); // un refresco a mitad del arrastre no lo pisa
+    let mut t = Vec::new();
+    textos(p.home.root.upcast_ref(), &mut t);
+    assert!(t.iter().any(|t| t == "1:40"), "debe verse el destino: {t:?}");
+    assert!(got.borrow().is_empty(), "solo se salta al soltar");
+    raton(bar, ButtonRelease, w * 2.0);
+    assert!(*got.borrow() == [Cmd::Seek(200.0)]);
+    got.borrow_mut().clear();
+
+    let chip = |name: &str| {
+        let mut all = Vec::new();
+        botones(p.home.root.upcast_ref(), &mut all);
+        all.into_iter().find(|b| b.tooltip_text().as_deref() == Some(name))
+    };
+    let (elisa, chrome) = (chip("Controlar Elisa").unwrap(), chip("Controlar Chrome").unwrap());
+    assert!(chrome.style_context().has_class("on") && !elisa.style_context().has_class("on"));
+    elisa.clicked();
+    assert!(*got.borrow() == [Cmd::Player("a".into())]);
+    got.borrow_mut().clear();
+
+    // un directo o un reproductor que no deja saltar: la barra solo informa
+    for m in [media(false, 200.0), media(true, 0.0)] {
+        (c.media, c.players) = (Some(m), vec![]);
+        p.render(&c);
+        assert!(!bar.can_focus());
+        raton(bar, ButtonPress, 9.0);
+        raton(bar, ButtonRelease, 9.0);
+    }
+    assert!(got.borrow().is_empty() && chip("Controlar Elisa").is_none());
+
+    let out = |name: &str, active| Output { sink: name.into(), name: name.into(), icon: "audio-speakers-symbolic", active, ..Default::default() };
+    let tip = "Elegir la salida de audio";
+    c.sinks = vec![out("Altavoces", true)];
+    p.render(&c);
+    assert!(!chip(tip).unwrap().get_visible(), "con una sola salida no hay nada que elegir");
+    c.sinks.push(out("Audífonos", false));
+    p.render(&c);
+    let toggle = chip(tip).unwrap();
+    assert!(toggle.get_visible());
+    let fila = || {
+        let mut all = Vec::new();
+        botones(p.home.root.upcast_ref(), &mut all);
+        all.into_iter().find(|b| {
+            let mut t = Vec::new();
+            textos(b.upcast_ref(), &mut t);
+            t == ["Audífonos"]
+        })
+    };
+    assert!(!fila().unwrap().is_mapped());
+    toggle.clicked();
+    fila().unwrap().clicked();
+    assert!(*got.borrow() == [Cmd::Measure, Cmd::Output(out("Audífonos", false))]);
+    c.sinks.truncate(1);
+    p.render(&c);
+    assert!(fila().is_none() && !toggle.get_visible());
+}
+
+fn dibujos(w: &gtk::Widget, out: &mut Vec<gtk::DrawingArea>) {
+    if let Some(a) = w.downcast_ref::<gtk::DrawingArea>() {
+        out.push(a.clone());
+    } else if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|w| dibujos(w, out));
+    }
+}
+
 fn barras(w: &gtk::Widget, out: &mut Vec<gtk::Scale>) {
     if let Some(s) = w.downcast_ref::<gtk::Scale>() {
         out.push(s.clone());
@@ -578,6 +688,7 @@ fn main() {
         ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),
         ("temas_manda_lo_elegido", temas_manda_lo_elegido),
         ("brillo_en_inicio", brillo_en_inicio),
+        ("reproductor_salta_y_elige", reproductor_salta_y_elige),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
     ];
