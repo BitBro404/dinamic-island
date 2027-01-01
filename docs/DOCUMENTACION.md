@@ -76,11 +76,17 @@ este orden de prioridad:
   encendidos y la selección; el secundario es el fondo de la isla, las burbujas y el panel. Valen para todos los temas.
   El texto pasa solo a claro u oscuro, y el primario se ajusta si se confunde con el fondo. Con un fondo de tono
   medio, los colores de estado se acercan al del texto. Aurora no se tiñe si hay secundario propio.
+- **Letra**: tamaño de 90 a 150 % (`font_scale`), cualquier fuente instalada (`font`; vacía, la del tema) y grosor
+  ligero, normal o grueso (`font_weight`: -200, 0 o 200). La isla y el panel crecen con la letra; si el panel no cabe
+  en el 80 % de la pantalla, se desplaza.
 - **Tamaño** (`size`): `actual` (44 px de alto), **`compacto`** (32 px, por defecto) o `mini` (26 px).
 - **Barra de carga** (`bar`) y grosor de 2 a 6 px (`bar_width`): `tradicional`, **`serpenteante`** (por defecto),
   `puntos`, `segmentos`, `pulso` o `ecualizador`. Se usa en la música, el volumen, las descargas y la cuota de los
   agentes. Las animadas van a 20 cuadros por segundo, solo mientras se ven, y se detienen si el sistema tiene las
   animaciones apagadas. La que menos gasta es la tradicional.
+
+**Brillo:** Inicio tiene una barra de brillo bajo la del volumen, del 5 al 100 %. Lo cambia `logind`, sin contraseña.
+Solo sale si la pantalla lo permite (`/sys/class/backlight`): en portátiles, no en monitores externos.
 
 **Burbujas de actividades:** lo que está en curso aparece como círculos al lado de la píldora,
 con un anillo de progreso cuando lo hay. Pasar el ratón por la de la música muestra título y

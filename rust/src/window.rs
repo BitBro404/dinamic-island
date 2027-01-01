@@ -9,7 +9,7 @@ use crate::events::{Action, EventSink, Notice};
 use crate::fmt::fmt_secs;
 use crate::panel::ui::Panel;
 use crate::panel::{
-    collapse_page, live_ctx, panel_size, read_battery, scroll_delta, stack_request, tap_page, Cmd,
+    collapse_page, live_ctx, panel_height, panel_width, read_battery, scroll_delta, stack_request, tap_page, Cmd,
 };
 use crate::platform::audio::step_argv;
 use crate::services::audiowatch::Meter;
@@ -17,6 +17,7 @@ use crate::services::runtime::{run_bg, volume_backend, Runtime};
 use crate::session::{self, LockEffect, LockGuard};
 use crate::ui::anim::Spring;
 use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, Activity};
+use crate::ui::font;
 use crate::ui::dock::{
     dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
 };
@@ -620,7 +621,7 @@ impl IslandWindow {
             "alert" => {
                 i.view
                     .alert(&format!("Temporizador de {}", fmt_secs(core.timer_total())));
-                self.show_view("alert", (360, 64));
+                self.show_view("alert", (font::grown(360), font::grown(64)));
             }
             "expanded" => {
                 let bateria = read_battery(std::path::Path::new("/sys/class/power_supply"));
@@ -628,8 +629,9 @@ impl IslandWindow {
                 let s = &core.services;
                 i.panel.home.set_art(s.art.as_ref(), s.art_color);
                 i.panel.home.set_quick(&s.quick);
-                let alto = i.view.natural_height("panel", style::size().panel);
-                self.show_view("panel", panel_size(alto));
+                let ancho = panel_width(i.panel.root.preferred_width().0);
+                let alto = i.view.natural_height("panel", ancho);
+                self.show_view("panel", (ancho, panel_height(alto, i.monitor.geometry().height())));
             }
             "event" | "card_hold" => {
                 if hold {
@@ -704,9 +706,10 @@ impl IslandWindow {
         // nunca menor que la isla con sus burbujas: el ratón debe quedar dentro
         let [w, h] = i.state.borrow().spring.target;
         let base = if i.vertical.get() {
-            (200, h.max(i.view.natural_height("media", 200)))
+            let w = font::grown(200);
+            (w, h.max(i.view.natural_height("media", w)))
         } else {
-            let w = w.max(360);
+            let w = w.max(font::grown(360));
             (w, i.view.natural_height("media", w))
         };
         self.show_view("media", base);
@@ -747,7 +750,7 @@ impl IslandWindow {
             (lo, hi) = (330, 330);
         }
         view.note(&note);
-        self.show_view("note", (fit(view.natural_width("note"), lo, hi), style::size().h));
+        self.show_view("note", (fit(view.natural_width("note"), font::grown(lo), font::grown(hi)), style::size().h));
     }
 
     pub fn hide(&self) {
@@ -1321,7 +1324,7 @@ impl Islands {
                 }
                 self.runtime.borrow_mut().command(c);
             }
-            Ui::Cmd(c @ (Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::TabBubbles(_))) => {
+            Ui::Cmd(c @ (Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::FontFamily(_) | Cmd::FontScale(_) | Cmd::FontWeight(_) | Cmd::TabBubbles(_))) => {
                 let (key, value) = match c {
                     Cmd::Style(k) => ("style", k.into()),
                     Cmd::Size(k) => ("size", k.into()),
@@ -1329,6 +1332,9 @@ impl Islands {
                     Cmd::TabBubbles(k) => ("tab_bubbles", k.into()),
                     Cmd::Primary(c) => ("primary", c.into()),
                     Cmd::Secondary(c) => ("secondary", c.into()),
+                    Cmd::FontFamily(f) => ("font", f.into()),
+                    Cmd::FontScale(p) => ("font_scale", p.into()),
+                    Cmd::FontWeight(w) => ("font_weight", w.into()),
                     Cmd::BarWidth(px) => ("bar_width", px.into()),
                     _ => return,
                 };
@@ -1398,6 +1404,9 @@ impl Islands {
     fn apply_skin(&self) {
         let dark = self.settings.as_ref().is_some_and(|s| s.string("color-scheme") == "prefer-dark");
         let skin = skins::with_colors(skin_for(self.config.style(), dark), self.config.colors());
+        // la talla crece con la letra
+        let (family, percent, weight) = self.config.font();
+        font::set(family, percent, weight);
         style::set_size(self.config.size(), skin.floating);
         crate::ui::bars::set(self.config.bar(), self.config.bar_width());
         skins::apply(skin);
@@ -1409,6 +1418,9 @@ impl Islands {
         for win in self.windows.values() {
             win.inner.win.queue_draw();
         }
+        // los widgets releen la hoja en el cuadro siguiente: entonces se mide otra vez
+        let core = self.core.clone();
+        glib::timeout_add_local_once(Duration::from_millis(60), move || core.borrow_mut().changed("style"));
     }
 
     /// Acción de una tarjeta.

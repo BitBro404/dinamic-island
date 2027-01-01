@@ -50,7 +50,52 @@ fn navega_y_cae_en_inicio() {
             }
         }
     }
+    // con letra grande el panel crece lo que haga falta; la fuente del sistema cabe en la talla
+    use isla_dinamica::ui::font;
+    for percent in [90, 150] {
+        for size in style::SIZES {
+            font::set("", percent, 200);
+            style::set_size(size.key, true);
+            skins::apply(skins::skin_for("M", true));
+            let p = Panel::new();
+            for page in p.root.children() {
+                let name = p.root.child_name(&page).unwrap_or_default();
+                let w = page.preferred_width().0;
+                assert!(w <= style::size().panel, "{name} pide {w} px al {percent} % en {}", size.key);
+            }
+        }
+    }
+    font::set("", 100, 0);
     style::set_size("actual", false);
+    skins::apply(skins::skin_for("M", true));
+}
+
+/// El brillo solo aparece si la pantalla lo tiene, y pintarlo no lo cambia.
+fn brillo_en_inicio() {
+    use isla_dinamica::services::quick::Quick;
+    let p = Panel::new();
+    let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let g = got.clone();
+    p.on_cmd(move |c| g.borrow_mut().push(c));
+    let mut scales = Vec::new();
+    barras(p.home.root.upcast_ref(), &mut scales);
+    let bright = scales.iter().find(|s| s.tooltip_text().as_deref() == Some("Brillo de la pantalla")).expect("falta la barra de brillo");
+    let row = bright.parent().unwrap();
+    p.home.set_quick(&Quick::default());
+    assert!(!row.get_visible(), "sin pantalla ajustable no hay fila");
+    p.home.set_quick(&Quick { brightness: Some(0.4), ..Default::default() });
+    assert!(row.get_visible() && bright.value() == 40.0);
+    assert!(got.borrow().is_empty(), "leer el brillo no lo cambia");
+    bright.set_value(70.0);
+    assert!(*got.borrow() == [Cmd::Brightness(0.7)]);
+}
+
+fn barras(w: &gtk::Widget, out: &mut Vec<gtk::Scale>) {
+    if let Some(s) = w.downcast_ref::<gtk::Scale>() {
+        out.push(s.clone());
+    } else if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|w| barras(w, out));
+    }
 }
 
 /// El reloj de una barra vive solo mientras se ve y avanza: en reposo no gasta nada.
@@ -119,6 +164,18 @@ fn temas_manda_lo_elegido() {
     campos[1].set_text("3366FF");
     campos[1].emit_activate();
     assert!(*got.borrow() == [Cmd::Secondary("#3366ff".into())]);
+
+    got.borrow_mut().clear();
+    for tip in ["Letra más grande", "Letra más pequeña"] {
+        all.iter().find(|b| b.tooltip_text().as_deref() == Some(tip)).unwrap().clicked();
+    }
+    let gruesa = all.iter().find(|b| {
+        let mut t = Vec::new();
+        textos(b.upcast_ref(), &mut t);
+        t == ["Gruesa"]
+    });
+    gruesa.expect("falta Gruesa").clicked();
+    assert!(*got.borrow() == [Cmd::FontScale(110), Cmd::FontScale(90), Cmd::FontWeight(200)]);
 }
 
 fn inicio_pinta_reloj_fecha_y_bateria() {
@@ -520,6 +577,7 @@ fn main() {
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),
         ("temas_manda_lo_elegido", temas_manda_lo_elegido),
+        ("brillo_en_inicio", brillo_en_inicio),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
     ];

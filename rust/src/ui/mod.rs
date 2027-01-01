@@ -4,6 +4,7 @@ pub mod anim;
 pub mod bubbles;
 pub mod dock;
 pub mod draw;
+pub mod font;
 pub mod paint;
 pub mod pill;
 pub mod pill_view;

@@ -1,6 +1,7 @@
 //! Forma de la isla con Cairo: muesca que nace del borde, burbujas y tarjetas con sombra (`ui/paint.py`).
 
 use crate::ui::bubbles::{bubble_extension, bubble_rects, Activity};
+use crate::ui::font;
 use crate::ui::skins::{notch_path, round_path, Rgb, Rgba, Seg, Skin, FLARE, RADIUS};
 use crate::ui::style;
 use gtk::cairo::{Context, FillRule, LineCap, LinearGradient, Operator};
@@ -172,19 +173,27 @@ fn paint_bubbles(cr: &Context, w: f64, h: f64, vertical: bool, acts: &[Activity]
 fn icon_at(cr: &Context, name: &str, px: i32, c: (f64, f64, f64), cx: f64, cy: f64) {
     use gtk::gdk::prelude::GdkContextExt;
     use gtk::prelude::IconThemeExt;
+    // al tamaño final, o la escala lo dejaría borroso
+    let g = font::grow();
     let Some(theme) = gtk::IconTheme::default() else { return };
     let name = crate::ui::widgets::icon_name(name);
-    let Some(info) = theme.lookup_icon(&name, px, gtk::IconLookupFlags::FORCE_SIZE) else { return };
+    let Some(info) = theme.lookup_icon(&name, (px as f64 * g).round() as i32, gtk::IconLookupFlags::FORCE_SIZE) else { return };
     let fg = gtk::gdk::RGBA::new(c.0, c.1, c.2, 1.0);
     if let Ok((pb, _)) = info.load_symbolic(&fg, None, None, None) {
-        cr.set_source_pixbuf(&pb, (cx - pb.width() as f64 / 2.0).round(), (cy - pb.height() as f64 / 2.0).round());
+        let _ = cr.save();
+        cr.scale(1.0 / g, 1.0 / g);
+        cr.set_source_pixbuf(&pb, (cx * g - pb.width() as f64 / 2.0).round(), (cy * g - pb.height() as f64 / 2.0).round());
         let _ = cr.paint();
+        let _ = cr.restore();
     }
 }
 
 fn text_at(cr: &Context, t: &str, c: (f64, f64, f64), x: f64, cy: f64) {
-    cr.select_font_face("Sans", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
-    cr.set_font_size(9.0);
+    let f = font::current();
+    let weight = if f.weight < 0 { gtk::cairo::FontWeight::Normal } else { gtk::cairo::FontWeight::Bold };
+    cr.select_font_face(if f.family.is_empty() { "Sans" } else { &f.family }, gtk::cairo::FontSlant::Normal, weight);
+    // el lienzo ya viene agrandado: aquí solo falta encoger la letra pequeña
+    cr.set_font_size(9.0 * font::scale() / font::grow());
     cr.set_source_rgb(c.0, c.1, c.2);
     cr.move_to(x, cy + 3.0);
     let _ = cr.show_text(t);
@@ -194,7 +203,12 @@ fn text_at(cr: &Context, t: &str, c: (f64, f64, f64), x: f64, cy: f64) {
 fn paint_tab_bubbles(cr: &Context, style: &str, edge: &str, rects: &[crate::ui::tabbub::Rect], acts: &[Activity], skin: &Skin) {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
     let (f, e, fg) = (skin.fill[0], skin.edge[1], skin.fg);
+    let (base, g) = (cr.matrix(), font::grow());
     for (i, (&(x, y, rw, rh), a)) in rects.iter().zip(acts).enumerate() {
+        cr.set_matrix(base);
+        cr.translate(x, y);
+        cr.scale(g, g);
+        let (x, y, rw, rh) = (0.0, 0.0, rw / g, rh / g);
         let accent = ring_color(a.accent.as_deref());
         let color = if a.accent.is_some() { accent } else { fg };
         // marco local: x a lo largo de la pestaña, y desde la pestaña hacia dentro
@@ -307,6 +321,7 @@ fn paint_tab_bubbles(cr: &Context, style: &str, edge: &str, rects: &[crate::ui::
         }
         let _ = i;
     }
+    cr.set_matrix(base);
 }
 
 /// Todo lo que hace falta para pintar una isla.

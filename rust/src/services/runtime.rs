@@ -39,6 +39,7 @@ use crate::services::media::{self, MediaNow};
 use crate::services::netmon::{default_iface, local_ip, online_state, parse_active, sample_rates};
 use crate::services::poller::Poller;
 use crate::services::pomodoro::{Conf, Phase, Pomodoro};
+use crate::services::backlight;
 use crate::services::privacy::{camera_users, no_camera_in_use};
 use crate::services::quick;
 use crate::services::reminders::Store;
@@ -315,6 +316,7 @@ pub struct Runtime {
     /// Último volumen conocido; `None` hasta la primera lectura.
     volume: Option<(f64, bool)>,
     volume_next: Option<f64>,
+    bright_next: Option<f64>,
     bus: Option<gio::DBusConnection>,
     last_player: Option<String>,
     media_busy: bool,
@@ -394,6 +396,7 @@ impl Runtime {
             wifi_scanning: false,
             volume: None,
             volume_next: None,
+            bright_next: None,
             bus: gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok(),
             last_player: None,
             media_busy: false,
@@ -1476,6 +1479,21 @@ impl Runtime {
                     });
                 }
             }
+            Cmd::Brightness(v) => {
+                self.core.borrow_mut().services.quick.brightness = Some(v);
+                // una lectura en marcha traería el valor anterior
+                self.quick_gen += 1;
+                if self.bright_next.replace(v).is_none() {
+                    let weak = self.weak();
+                    glib::timeout_add_local_once(Duration::from_millis(40), move || {
+                        let Some(rt) = weak.upgrade() else { return };
+                        let mut rt = rt.borrow_mut();
+                        if let Some(v) = rt.bright_next.take() {
+                            rt.try_bg("No se pudo cambiar el brillo", move || backlight::set(v));
+                        }
+                    });
+                }
+            }
             Cmd::Mute => run_bg(mute_argv(volume_backend())),
             Cmd::Quick(key) => {
                 self.core.borrow_mut().services.quick.flip(key);
@@ -1507,7 +1525,7 @@ impl Runtime {
             },
             Cmd::ShowFile(path) => self.show_in_folder(&path),
             // los atiende la ventana o `Islands`, que guardan la página y las preferencias
-            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::TabBubbles(_) | Cmd::Feature(..) => {}
+            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::FontFamily(_) | Cmd::FontScale(_) | Cmd::FontWeight(_) | Cmd::TabBubbles(_) | Cmd::Feature(..) => {}
             Cmd::Pomo(op) => {
                 let now = Instant::now();
                 match op {
