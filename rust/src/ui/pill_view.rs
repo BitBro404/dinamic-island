@@ -1,9 +1,10 @@
 //! Vista compacta, tarjeta y alarma: construcción y relleno de widgets (espejo de `ui/pill_view.py`).
 
 use crate::events::Notice;
+use crate::ui::bars::Bar;
 use crate::ui::bubbles::Activity;
 use crate::ui::draw::{PrivacyDots, WeatherIcon};
-use crate::ui::style::BUB_MAX;
+use crate::ui::style::{self, BUB_MAX};
 use crate::services::media::MediaNow;
 use crate::ui::widgets::{button, icon_image, icon_name, label, set_accent, set_class, Art};
 use gtk::glib::Propagation;
@@ -11,7 +12,7 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    gdk, Align, Box as GBox, Button, EventBox, Image, Label, LevelBar, Orientation, Separator,
+    gdk, Align, Box as GBox, Button, EventBox, Image, Label, Orientation, Separator,
     Stack, Widget,
 };
 use std::cell::{Cell, RefCell};
@@ -84,7 +85,7 @@ struct Note {
     icon: Image,
     center: Stack,
     text: Label,
-    level: LevelBar,
+    level: Bar,
     right: Label,
 }
 
@@ -134,7 +135,7 @@ pub struct BubbleBar {
 
 impl BubbleBar {
     pub fn new() -> Self {
-        let area = GBox::new(Orientation::Horizontal, crate::ui::style::BUB_GAP);
+        let area = GBox::new(Orientation::Horizontal, style::size().gap);
         area.set_no_show_all(true);
         let click: BubbleClick = Rc::new(RefCell::new(Box::new(|_| {})));
         let mut me = Self {
@@ -149,7 +150,6 @@ impl BubbleBar {
         };
         for i in 0..=BUB_MAX {
             let st = Stack::new();
-            st.set_size_request(crate::ui::style::BUB, crate::ui::style::BUB);
             st.set_halign(Align::Center);
             st.set_valign(Align::Center);
             st.set_no_show_all(true);
@@ -162,7 +162,6 @@ impl BubbleBar {
             st.add_named(&art.area, "art");
             st.add_named(&count, "count");
             let b_img = Image::new();
-            b_img.set_pixel_size(14);
             let b_txt = Label::new(None);
             b_txt.style_context().add_class("bub-pct");
             let b_box = GBox::new(Orientation::Vertical, 0);
@@ -212,9 +211,20 @@ impl BubbleBar {
             Orientation::Horizontal
         });
         self.area
-            .set_margin_top(if v { crate::ui::style::BUB_GAP } else { 0 });
+            .set_margin_top(if v { style::size().gap } else { 0 });
         self.area
-            .set_margin_start(if v { 0 } else { crate::ui::style::BUB_GAP });
+            .set_margin_start(if v { 0 } else { style::size().gap });
+    }
+
+    fn apply_size(&self) {
+        let s = style::size();
+        self.area.set_spacing(s.gap);
+        for (i, st) in self.slots.iter().enumerate() {
+            st.set_size_request(s.bub, s.bub);
+            self.icons[i].set_pixel_size(s.icon);
+            self.arts[i].set_size(s.bub - 10);
+            self.badges[i].0.set_pixel_size(s.icon - 2);
+        }
     }
 
     /// Actualiza las burbujas visibles y devuelve cuántas hay (para calcular el tamaño).
@@ -231,7 +241,8 @@ impl BubbleBar {
                 let (img, txt) = &self.badges[i];
                 let name = a.icon.as_deref().unwrap_or("dialog-information-symbolic");
                 img.set_from_icon_name(Some(&crate::ui::widgets::icon_name(name)), gtk::IconSize::Menu);
-                img.set_pixel_size(14);
+                // en una burbuja pequeña solo cabe el número
+                img.set_visible(style::size().bub >= style::BUB);
                 set_accent(img, a.accent.as_deref());
                 txt.set_text(t);
                 st.set_visible_child_name("badge");
@@ -259,13 +270,13 @@ impl BubbleBar {
             self.area.set_margin_top(if acts.is_empty() {
                 0
             } else {
-                crate::ui::style::BUB_GAP
+                style::size().gap
             });
         } else {
             self.area.set_margin_start(if acts.is_empty() {
                 0
             } else {
-                crate::ui::style::BUB_GAP
+                style::size().gap
             });
         }
         acts.len()
@@ -334,7 +345,7 @@ impl PillView {
         stack.add_named(&peek.area, "media");
         stack.add_named(&card, "card");
         stack.add_named(&alert, "alert");
-        Self {
+        let me = Self {
             root,
             outer,
             stack,
@@ -355,7 +366,19 @@ impl PillView {
             on_close,
             on_ok,
             peek,
+        };
+        me.apply_size();
+        me
+    }
+
+    /// Lleva a los widgets las medidas de la talla elegida.
+    pub fn apply_size(&self) {
+        let pad = style::size().pad;
+        for area in [&self.idle.area, &self.note.area] {
+            area.set_margin_start(pad);
+            area.set_margin_end(pad);
         }
+        self.bubbles.apply_size();
     }
 
     pub fn on_close<F: Fn() + 'static>(&self, cb: F) {
@@ -370,8 +393,6 @@ impl PillView {
         let area = GBox::new(Orientation::Horizontal, 10);
         area.set_halign(Align::Center);
         area.set_valign(Align::Center);
-        area.set_margin_start(16);
-        area.set_margin_end(16);
         let text = |cls: &str| {
             let lb = label("", Some(cls));
             lb.set_xalign(0.5);
@@ -472,23 +493,15 @@ impl PillView {
 
     fn build_note() -> Note {
         let area = GBox::new(Orientation::Horizontal, 9);
-        area.set_margin_start(16);
-        area.set_margin_end(16);
         let time = label("", Some("c-time"));
         time.set_ellipsize(EllipsizeMode::None);
         let icon = Image::new();
         let center = Stack::new();
         center.set_hexpand(true);
         let text = label("", Some("c-text"));
-        let level = LevelBar::new();
-        level.set_min_value(0.0);
-        level.set_max_value(1.0);
-        level.set_valign(Align::Center);
-        for off in ["low", "high", "full"] {
-            level.remove_offset_value(Some(off));
-        }
+        let level = Bar::new(true);
         center.add_named(&text, "label");
-        center.add_named(&level, "level");
+        center.add_named(level.area(), "level");
         let right = label("", Some("c-text"));
         right.set_xalign(1.0);
         right.set_ellipsize(EllipsizeMode::None);
@@ -633,7 +646,7 @@ impl PillView {
         n.icon.set_from_icon_name(Some(&icon_name(&s.icon)), gtk::IconSize::Menu);
         set_accent(&n.icon, s.accent.as_deref());
         if let Some(level) = s.level {
-            n.level.set_value(level.clamp(0.0, 1.0));
+            n.level.set_value(Some(level));
         } else {
             n.text.set_text(&s.text);
         }
@@ -714,7 +727,7 @@ impl PillView {
     /// Altura natural de una vista para un ancho dado (`_natural` del original).
     pub fn natural_height(&self, name: &str, width: i32) -> i32 {
         let Some(child) = self.stack.child_by_name(name) else {
-            return crate::ui::style::H;
+            return style::size().h;
         };
         child.preferred_height_for_width(width).1
     }

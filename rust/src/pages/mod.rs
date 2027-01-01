@@ -328,6 +328,13 @@ pub struct Tool {
 
 pub static TOOLS: &[Tool] = &[
     Tool {
+        icon: "applications-graphics-symbolic",
+        text: "Temas",
+        tip: "Tema, tamaño y barras de carga",
+        page: "themes",
+        feature: None,
+    },
+    Tool {
         icon: "camera-web-symbolic",
         text: "Presencia",
         tip: "Bloquear si no hay nadie",

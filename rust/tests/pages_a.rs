@@ -166,7 +166,7 @@ fn registro_de_16_paginas_y_29_features() {
     );
     assert_eq!(FEATURES[12].title, "Red y VPN");
     let tools: Vec<&str> = TOOLS.iter().map(|t| t.page).collect();
-    assert_eq!(tools, ["presence", "projects", "servers", "fx", "reminders", "downloads", "system", "network"]);
+    assert_eq!(tools, ["themes", "presence", "projects", "servers", "fx", "reminders", "downloads", "system", "network"]);
     assert!(TOOLS.iter().all(|t: &Tool| t.icon.ends_with("-symbolic")));
     assert!(FEATURES.iter().all(|f: &Feature| !f.desc.is_empty()));
 }

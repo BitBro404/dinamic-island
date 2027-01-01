@@ -8,7 +8,8 @@ pub fn methods() -> Vec<Method> {
     vec![
         Method::with_spec(
             "swayidle",
-            |t, d| d.wlr && t.has(&["swayidle"]),
+            // KWin también ofrece `ext-idle-notify-v1`, el protocolo que usa
+            |t, d| (d.wlr || (d.family == "kde" && d.wayland)) && t.has(&["swayidle"]),
             "swayidle",
             Act::Process(&["swayidle"]),
         ),
@@ -32,7 +33,8 @@ pub fn methods() -> Vec<Method> {
         ),
         Method::with_spec(
             "KDE ScreenSaver",
-            |t, d| d.family == "kde" && t.has_name("org.freedesktop.ScreenSaver"),
+            // en Wayland responde que no está soportado
+            |t, d| d.family == "kde" && !d.wayland && t.has_name("org.freedesktop.ScreenSaver"),
             "",
             Act::Dbus(DbusCall {
                 bus: BusKind::Session,

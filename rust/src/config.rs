@@ -268,9 +268,32 @@ impl Config {
         c
     }
 
-    /// Estilo elegido en «Apariencia»; lo desconocido se resuelve a «B» en `skin_for`.
+    fn text(&self, key: &str, default: &'static str) -> &str {
+        self.extra.get(key).and_then(Value::as_str).unwrap_or(default)
+    }
+
+    /// Tema elegido en «Temas»; lo desconocido se resuelve a «B» en `skin_for`.
     pub fn style(&self) -> &str {
-        self.extra.get("style").and_then(Value::as_str).unwrap_or("B")
+        self.text("style", "M")
+    }
+
+    /// Talla de la isla (`ui::style::SIZES`).
+    pub fn size(&self) -> &str {
+        self.text("size", "compacto")
+    }
+
+    /// Barra de carga (`ui::bars::STYLES`) y su grosor en píxeles.
+    pub fn bar(&self) -> &str {
+        self.text("bar", crate::ui::bars::DEFAULT)
+    }
+
+    pub fn bar_width(&self) -> u32 {
+        self.extra.get("bar_width").and_then(Value::as_u64).map_or(crate::ui::bars::WIDTH.2, |v| v.min(99) as u32)
+    }
+
+    /// Colores primario y secundario propios; sin ellos, o si no son `#rrggbb`, los del tema.
+    pub fn colors(&self) -> crate::ui::skins::Own {
+        ["primary", "secondary"].map(|k| crate::ui::skins::parse(self.text(k, "")))
     }
 
     pub fn feature(&self, nombre: &str) -> bool {

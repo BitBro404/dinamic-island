@@ -36,11 +36,89 @@ fn navega_y_cae_en_inicio() {
     assert_eq!(p.page(), "home");
     isla_dinamica::ui::skins::apply(isla_dinamica::ui::skins::skin_for("D", true));
     // ninguna página puede pedir más ancho que el panel, o lo de la derecha (interruptores) queda fuera
-    for page in p.root.children() {
-        let name = p.root.child_name(&page).unwrap_or_default();
-        let w = page.preferred_width().0;
-        assert!(w <= isla_dinamica::ui::style::W_EXP, "{name} pide {w} px de ancho");
+    use isla_dinamica::ui::{skins, style};
+    for size in style::SIZES {
+        for (theme, _) in skins::THEMES {
+            let skin = skins::skin_for(theme, true);
+            style::set_size(size.key, skin.floating);
+            skins::apply(skin);
+            let p = Panel::new(); // los widgets ya creados no releen el CSS hasta el siguiente cuadro
+            for page in p.root.children() {
+                let name = p.root.child_name(&page).unwrap_or_default();
+                let w = page.preferred_width().0;
+                assert!(w <= size.panel, "{name} pide {w} px de ancho en {} {theme}", size.key);
+            }
+        }
     }
+    style::set_size("actual", false);
+}
+
+/// El reloj de una barra vive solo mientras se ve y avanza: en reposo no gasta nada.
+fn la_barra_solo_se_anima_a_la_vista() {
+    use isla_dinamica::ui::bars::{set, Bar};
+    let run = || (0..50).for_each(|_| { gtk::main_iteration_do(false); });
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(true);
+    set("serpenteante", 4);
+    let win = gtk::OffscreenWindow::new();
+    let bar = Bar::new(true);
+    win.add(bar.area());
+    bar.set_value(Some(0.5));
+    assert!(!bar.is_ticking(), "aún no se ve");
+    win.show_all();
+    run();
+    assert!(bar.is_ticking(), "a la vista");
+    let waits = |on: bool| {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        run();
+        assert_eq!(bar.is_ticking(), on);
+    };
+    bar.set_moving(false);
+    waits(false);
+    bar.set_moving(true);
+    assert!(bar.is_ticking());
+    set("tradicional", 4);
+    waits(false);
+    set("serpenteante", 4);
+    bar.set_value(Some(0.5));
+    assert!(bar.is_ticking());
+    win.hide();
+    waits(false);
+}
+
+/// Cada opción de «Temas» manda su orden, y pintar la página no manda ninguna.
+fn entradas(w: &gtk::Widget, out: &mut Vec<gtk::Entry>) {
+    if let Some(e) = w.downcast_ref::<gtk::Entry>() {
+        out.push(e.clone());
+    } else if let Some(c) = w.downcast_ref::<gtk::Container>() {
+        c.children().iter().for_each(|w| entradas(w, out));
+    }
+}
+
+fn temas_manda_lo_elegido() {
+    let p = Panel::new();
+    let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let g = got.clone();
+    p.on_cmd(move |c| g.borrow_mut().push(c));
+    p.go("themes");
+    p.render(&ctx());
+    assert!(got.borrow().is_empty(), "pintar no cambia nada");
+    let mut all = Vec::new();
+    botones(&p.root.child_by_name("themes").unwrap(), &mut all);
+    for tip in ["iOS", "Mini", "Puntos", "Turquesa", "Vino"] {
+        let b = all.iter().find(|b| b.tooltip_text().as_deref() == Some(tip)).unwrap_or_else(|| panic!("falta {tip}"));
+        b.clicked();
+    }
+    assert!(*got.borrow() == [Cmd::Style("I"), Cmd::Size("mini"), Cmd::Bar("puntos"), Cmd::Primary("#4fd8c4".into()), Cmd::Secondary("#3d1420".into())]);
+
+    got.borrow_mut().clear();
+    let mut campos = Vec::new();
+    entradas(&p.root.child_by_name("themes").unwrap(), &mut campos);
+    campos[0].set_text("nada");
+    campos[0].emit_activate();
+    assert!(got.borrow().is_empty(), "un color inválido no se guarda");
+    campos[1].set_text("3366FF");
+    campos[1].emit_activate();
+    assert!(*got.borrow() == [Cmd::Secondary("#3366ff".into())]);
 }
 
 fn inicio_pinta_reloj_fecha_y_bateria() {
@@ -78,7 +156,7 @@ fn paginas_de_red_y_sistema() {
     }];
     c.sys.top = vec![("chrome".into(), 80.0, 1 << 30)];
     let p = Panel::new();
-    for page in ["wifi", "bt", "network", "system", "usb", "power", "downloads", "more"] {
+    for page in ["wifi", "bt", "network", "system", "usb", "power", "downloads", "more", "themes"] {
         assert_eq!(p.go(page), page);
         p.render(&ctx());
         p.render(&c);
@@ -440,6 +518,8 @@ fn main() {
         ("clickup_en_mi_dia", clickup_en_mi_dia),
         ("tu_pr_no_se_puede_revisar", tu_pr_no_se_puede_revisar),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
+        ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),
+        ("temas_manda_lo_elegido", temas_manda_lo_elegido),
         ("paginas_de_herramientas", paginas_de_herramientas),
         ("proyectos_ofrece_clonar_lo_que_no_esta_aqui", proyectos_ofrece_clonar_lo_que_no_esta_aqui),
     ];

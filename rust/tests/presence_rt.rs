@@ -25,3 +25,14 @@ fn el_modulo_de_camara_se_encuentra_tambien_en_el_paquete() {
     }
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn el_vigilante_de_inactividad_no_se_reintenta_sin_parar() {
+    use isla_dinamica::services::presence_rt::idle_due;
+    use std::time::Duration;
+    let s = |n| Some(Duration::from_secs(n));
+    assert!(idle_due(None, 60, None), "primer arranque");
+    assert!(!idle_due(Some(60), 60, None), "ya corre");
+    assert!(idle_due(Some(60), 30, None), "cambió el umbral");
+    assert!(!idle_due(None, 60, s(1)) && idle_due(None, 60, s(60)), "tras un fallo espera un minuto");
+}

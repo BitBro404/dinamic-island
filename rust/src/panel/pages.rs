@@ -7,9 +7,10 @@ use crate::pages::states::*;
 use crate::pages::{tool_visible, Page, FEATURES, TOOLS};
 use crate::panel::ui::{plain, OnCmd};
 use crate::panel::Cmd;
+use crate::ui::bars::{self, Bar};
 use crate::ui::draw::Spark;
 use crate::ui::paint::paint_body;
-use crate::ui::skins::{notch_path, skin_for};
+use crate::ui::skins::{self, notch_path, round_path, skin_for, THEMES};
 use crate::ui::widgets::{button, icon_image, label, set_accent, set_class};
 use gtk::gio;
 use gtk::prelude::*;
@@ -22,9 +23,6 @@ const BLUE: (f64, f64, f64) = (0.04, 0.52, 1.0);
 const GREEN: (f64, f64, f64) = (0.19, 0.82, 0.35);
 const PURPLE: (f64, f64, f64) = (0.75, 0.35, 0.95);
 const ORANGE: (f64, f64, f64) = (1.0, 0.62, 0.04);
-
-/// Estilos que se pueden elegir, en el orden en que se ven.
-const STYLES: [&str; 4] = ["A", "B", "C", "D"];
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
@@ -58,6 +56,7 @@ pub fn all(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
         ("power", Box::new(PowerView::new(cmd))),
         ("downloads", Box::new(DownloadsView::new(cmd))),
         ("more", Box::new(MoreView::new(cmd))),
+        ("themes", Box::new(ThemesView::new(cmd))),
     ]
 }
 
@@ -835,6 +834,8 @@ type DownloadRows = [Vec<(String, String, String)>; 3];
 struct DownloadsView {
     frame: Frame,
     cmd: OnCmd,
+    /// No se sabe cuánto falta: la barra solo dice que algo está bajando.
+    bar: Bar,
     list: List<DownloadRows>,
 }
 
@@ -842,11 +843,16 @@ impl DownloadsView {
     fn new(cmd: &OnCmd) -> Self {
         let open = cmd_button("chip", "Abrir carpeta", cmd, Cmd::OpenDownloads);
         let frame = Frame::new(cmd, "Descargas", "more", Some(open.upcast_ref()));
+        let bar = Bar::new(true);
+        bar.set_value(None);
+        bar.area().set_no_show_all(true);
+        frame.add(bar.area());
         let list = List::new(2);
         frame.add(&scroller(&list.area, 400));
         Self {
             frame,
             cmd: cmd.clone(),
+            bar,
             list,
         }
     }
@@ -865,6 +871,7 @@ impl View for DownloadsView {
 
     fn render(&self, c: &LiveCtx) {
         let d = &c.downloads;
+        self.bar.area().set_visible(!d.active.is_empty());
         let rows = |list: &[DownloadRow], sub: &dyn Fn(&DownloadRow) -> String| {
             let one = |x: &DownloadRow| (x.name.clone(), sub(x), x.path.clone());
             list.iter().map(one).collect::<Vec<_>>()
@@ -913,66 +920,17 @@ impl View for DownloadsView {
     }
 }
 
-/// Más: apariencia, herramientas e interruptores de cada función.
+/// Más: herramientas e interruptores de cada función.
 struct MoreView {
     frame: Frame,
-    looks: Vec<(&'static str, gtk::Button)>,
-    tab_bubbles: Vec<(&'static str, gtk::Button)>,
     tools: Vec<(&'static crate::pages::Tool, gtk::Button)>,
     switches: Vec<(&'static str, Toggle)>,
-    dark: Rc<Cell<bool>>,
 }
 
 impl MoreView {
     fn new(cmd: &OnCmd) -> Self {
         let frame = Frame::new(cmd, "Más", "home", None);
         let body = vbox(8);
-        body.pack_start(&label("APARIENCIA", Some("section")), false, false, 0);
-        let line = gtk::Box::new(Orientation::Horizontal, 5);
-        line.set_homogeneous(true);
-        let dark = Rc::new(Cell::new(false));
-        let looks = STYLES
-            .iter()
-            .map(|key| {
-                let name = skin_for(key, false).name;
-                let b = button("look", None, Some(&format!("Estilo {name}")));
-                let inner = vbox(4);
-                inner.pack_start(&sample(key, &dark), false, false, 0);
-                let lb = label(name, Some("time-small"));
-                lb.set_xalign(0.5);
-                inner.pack_start(&lb, false, false, 0);
-                b.add(&inner);
-                let cmd = cmd.clone();
-                b.connect_clicked(move |_| send(&cmd, Cmd::Style(key)));
-                line.pack_start(&b, true, true, 0);
-                (*key, b)
-            })
-            .collect();
-        body.pack_start(&line, false, false, 0);
-
-        body.pack_start(&label("BURBUJAS CON LA ISLA ESCONDIDA", Some("section")), false, false, 0);
-        let bline = gtk::Box::new(Orientation::Horizontal, 5);
-        bline.set_homogeneous(true);
-        let tab_bubbles = crate::ui::tabbub::STYLES
-            .iter()
-            .map(|(key, name)| {
-                let b = button("look", None, Some(&format!("Burbujas: {name}. Cuelgan de la pestaña; en vertical, hacia el centro")));
-                let inner = vbox(2);
-                let k = label(key, Some("subtitle"));
-                k.set_xalign(0.5);
-                inner.pack_start(&k, false, false, 0);
-                let lb = label(name, Some("time-small"));
-                lb.set_xalign(0.5);
-                inner.pack_start(&lb, false, false, 0);
-                b.add(&inner);
-                let cmd = cmd.clone();
-                b.connect_clicked(move |_| send(&cmd, Cmd::TabBubbles(key)));
-                bline.pack_start(&b, true, true, 0);
-                (*key, b)
-            })
-            .collect();
-        body.pack_start(&bline, false, false, 0);
-
         body.pack_start(&label("HERRAMIENTAS", Some("section")), false, false, 0);
         // rejilla que salta de línea: en una sola fila las 9 no caben y empujan fuera los interruptores
         let grid = gtk::FlowBox::new();
@@ -1020,11 +978,214 @@ impl MoreView {
         frame.add(&scroller(&body, 420));
         Self {
             frame,
-            looks,
-            tab_bubbles,
             tools,
             switches,
-            dark,
+        }
+    }
+}
+
+/// Tema, talla, barra de carga y burbujas de la isla escondida.
+struct ThemesView {
+    frame: Frame,
+    /// Botones de cada apartado, en el orden de `render`.
+    groups: [Vec<(&'static str, gtk::Button)>; 4],
+    /// Primario y secundario.
+    colors: [ColorPick; 2],
+    width: gtk::Scale,
+    lock: Rc<Cell<bool>>,
+    dark: Rc<Cell<bool>>,
+}
+
+/// Rejilla de opciones: una muestra opcional y el nombre debajo.
+fn choices(
+    body: &gtk::Box,
+    title: &str,
+    cols: usize,
+    items: &[(&'static str, &'static str)],
+    sample: impl Fn(&'static str) -> Option<Widget>,
+    cmd: &OnCmd,
+    to: fn(&'static str) -> Cmd,
+) -> Vec<(&'static str, gtk::Button)> {
+    body.pack_start(&label(title, Some("section")), false, false, 0);
+    let grid = gtk::Grid::new();
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(5);
+    grid.set_row_spacing(5);
+    let out = items
+        .iter()
+        .enumerate()
+        .map(|(i, &(key, name))| {
+            let b = button("look", None, Some(name));
+            b.set_hexpand(true);
+            let inner = vbox(4);
+            inner.set_valign(Align::Center);
+            if let Some(w) = sample(key) {
+                inner.pack_start(&w, false, false, 0);
+            }
+            let lb = label(name, Some("time-small"));
+            lb.set_xalign(0.5);
+            inner.pack_start(&lb, false, false, 0);
+            b.add(&inner);
+            b.connect_clicked({
+                let cmd = cmd.clone();
+                move |_| send(&cmd, to(key))
+            });
+            grid.attach(&b, (i % cols) as i32, (i / cols) as i32, 1, 1);
+            (key, b)
+        })
+        .collect();
+    body.pack_start(&grid, false, false, 0);
+    out
+}
+
+const PRIMARY: [(&str, &str); 8] = [
+    ("Azul", "#60cdff"), ("Turquesa", "#4fd8c4"), ("Verde", "#30d158"), ("Amarillo", "#ffd60a"),
+    ("Naranja", "#ff9f0a"), ("Rojo", "#ff6b60"), ("Rosa", "#ff8ac4"), ("Blanco", "#f5f5f7"),
+];
+const SECONDARY: [(&str, &str); 8] = [
+    ("Negro", "#000000"), ("Azul noche", "#10233f"), ("Petróleo", "#0b3036"), ("Bosque", "#17321f"),
+    ("Vino", "#3d1420"), ("Ciruela", "#321a45"), ("Arena", "#f1e9dc"), ("Claro", "#f5f5f7"),
+];
+
+/// Un color propio: muestras, «Del tema» o escrito en `#rrggbb`.
+struct ColorPick {
+    swatches: Vec<(&'static str, gtk::Button)>,
+    theme: gtk::Button,
+    entry: gtk::Entry,
+}
+
+impl ColorPick {
+    fn new(body: &gtk::Box, title: &str, help: &'static str, colors: &[(&'static str, &'static str)], cmd: &OnCmd, to: fn(String) -> Cmd) -> Self {
+        body.pack_start(&label(title, Some("section")), false, false, 0);
+        let hint = label(help, Some("dim small"));
+        body.pack_start(&hint, false, false, 0);
+        let row = gtk::Box::new(Orientation::Horizontal, 2);
+        row.set_homogeneous(true);
+        let swatches = colors
+            .iter()
+            .map(|&(name, color)| {
+                let b = button("look", None, Some(name));
+                b.set_halign(Align::Center);
+                let dot = gtk::DrawingArea::new();
+                dot.set_size_request(20, 20);
+                dot.connect_draw(move |_, cr| {
+                    let (c, fg) = (skins::rgb(color), skins::current().fg);
+                    cr.arc(10.0, 10.0, 9.0, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgb(c.0, c.1, c.2);
+                    let _ = cr.fill_preserve();
+                    // filo: una muestra igual que el fondo también se ve
+                    cr.set_source_rgba(fg.0, fg.1, fg.2, 0.5);
+                    cr.set_line_width(1.0);
+                    let _ = cr.stroke();
+                    gtk::glib::Propagation::Stop
+                });
+                b.add(&dot);
+                let cmd = cmd.clone();
+                b.connect_clicked(move |_| send(&cmd, to(color.into())));
+                row.pack_start(&b, false, false, 0);
+                (color, b)
+            })
+            .collect();
+        body.pack_start(&row, false, false, 0);
+
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        let theme = button("chip", Some("Del tema"), None);
+        let c = cmd.clone();
+        theme.connect_clicked(move |_| send(&c, to(String::new())));
+        line.pack_start(&theme, false, false, 0);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Otro: #3366ff"));
+        entry.set_width_chars(12);
+        entry.set_max_length(7);
+        let (c, h) = (cmd.clone(), hint.clone());
+        entry.connect_activate(move |e| match skins::parse(&e.text()) {
+            Some(color) => send(&c, to(skins::hex(color))),
+            None => {
+                h.set_text("Ese color no vale. Escríbelo como #3366ff");
+                set_class(&h, "red", true);
+            }
+        });
+        line.pack_start(&entry, true, true, 0);
+        body.pack_start(&line, false, false, 0);
+        entry.connect_changed(move |_| {
+            hint.set_text(help);
+            set_class(&hint, "red", false);
+        });
+        Self { swatches, theme, entry }
+    }
+
+    fn render(&self, own: Option<skins::Rgb>) {
+        let now = own.map(skins::hex).unwrap_or_default();
+        for (color, b) in &self.swatches {
+            set_class(b, "on", *color == now);
+        }
+        set_class(&self.theme, "on", now.is_empty());
+        // mientras se escribe no se toca
+        if !self.entry.has_focus() && self.entry.text() != now {
+            self.entry.set_text(&now);
+        }
+    }
+}
+
+impl ThemesView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "Temas", "more", None);
+        let body = vbox(8);
+        let dark = Rc::new(Cell::new(false));
+        let themes = choices(&body, "TEMA", 4, &THEMES, |k| Some(sample(k, &dark).upcast()), cmd, Cmd::Style);
+        let colors = [
+            ColorPick::new(&body, "COLOR PRIMARIO", "Barras, botones encendidos y selección", &PRIMARY, cmd, Cmd::Primary),
+            ColorPick::new(&body, "COLOR SECUNDARIO", "Fondo de la isla y el panel", &SECONDARY, cmd, Cmd::Secondary),
+        ];
+        let sizes = crate::ui::style::SIZES.map(|s| (s.key, s.name));
+        let sizes = choices(&body, "TAMAÑO", 3, &sizes, |_| None, cmd, Cmd::Size);
+        let bar = |k| {
+            let b = Bar::sample(k);
+            b.set_value(Some(0.62));
+            Some(b.area().clone().upcast())
+        };
+        let bars = choices(&body, "BARRA DE CARGA", 3, &bars::STYLES, bar, cmd, Cmd::Bar);
+
+        let line = gtk::Box::new(Orientation::Horizontal, 10);
+        line.pack_start(&label("Grosor", Some("subtitle")), false, false, 0);
+        let (min, max, _) = bars::WIDTH;
+        let width = gtk::Scale::with_range(Orientation::Horizontal, min as f64, max as f64, 1.0);
+        width.set_value_pos(gtk::PositionType::Right);
+        let lock = Rc::new(Cell::new(false));
+        let (c, l) = (cmd.clone(), lock.clone());
+        width.connect_value_changed(move |w| {
+            if !l.get() {
+                send(&c, Cmd::BarWidth(w.value().round() as u32));
+            }
+        });
+        line.pack_start(&width, true, true, 0);
+        body.pack_start(&line, false, false, 0);
+
+        let hidden = choices(&body, "BURBUJAS CON LA ISLA ESCONDIDA", 5, &crate::ui::tabbub::STYLES, |_| None, cmd, Cmd::TabBubbles);
+        frame.add(&scroller(&body, 420));
+        Self { frame, groups: [themes, sizes, bars, hidden], colors, width, lock, dark }
+    }
+}
+
+impl View for ThemesView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        let (bar, px) = bars::current();
+        let now = [c.style.as_str(), crate::ui::style::size().key, bar, c.tab_bubbles];
+        for (group, now) in self.groups.iter().zip(now) {
+            for (key, b) in group {
+                set_class(b, "on", *key == now);
+            }
+        }
+        for (pick, own) in self.colors.iter().zip(skins::current().own) {
+            pick.render(own);
+        }
+        self.lock.set(true);
+        self.width.set_value(px as f64);
+        self.lock.set(false);
+        if self.dark.replace(c.modes.dark) != c.modes.dark {
+            self.frame.root.queue_draw();
         }
     }
 }
@@ -1047,7 +1208,7 @@ pub fn act_button(icon: &str, text: &str, tip: &str, cmd: &OnCmd, c: Cmd) -> gtk
 /// Muestra de un estilo: su muesca sobre un fondo mitad claro y mitad oscuro.
 fn sample(key: &'static str, dark: &Rc<Cell<bool>>) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
-    area.set_size_request(84, 40);
+    area.set_size_request(62, 36);
     let dark = dark.clone();
     area.connect_draw(move |a, cr| {
         let (w, h) = (a.allocated_width() as f64, a.allocated_height() as f64);
@@ -1056,10 +1217,11 @@ fn sample(key: &'static str, dark: &Rc<Cell<bool>>) -> gtk::DrawingArea {
             cr.rectangle(x, 0.0, w / 2.0, h);
             let _ = cr.fill();
         }
-        let skin = skin_for(key, dark.get());
+        let skin = skins::with_colors(skin_for(key, dark.get()), skins::current().own);
         let (w, h) = (w - 32.0, 24.0);
-        cr.translate(16.0, 0.0);
-        paint_body(cr, &notch_path(Some("top"), w, h), &skin, skin.alpha, w, h, Some("top"));
+        cr.translate(16.0, if skin.floating { 6.0 } else { 0.0 });
+        let path = if skin.floating { round_path(w, h, skin.radius[0]) } else { notch_path(Some("top"), w, h) };
+        paint_body(cr, &path, &skin, skin.alpha, w, h, Some("top"));
         gtk::glib::Propagation::Stop
     });
     area
@@ -1070,15 +1232,6 @@ impl View for MoreView {
 
     fn render(&self, c: &LiveCtx) {
         let on = |key: &str| c.features.iter().any(|(k, on)| *k == key && *on);
-        for (key, b) in &self.looks {
-            set_class(b, "on", *key == c.style);
-        }
-        for (key, b) in &self.tab_bubbles {
-            set_class(b, "on", *key == c.tab_bubbles);
-        }
-        if self.dark.replace(c.modes.dark) != c.modes.dark {
-            self.frame.root.queue_draw();
-        }
         for (t, b) in &self.tools {
             let v = tool_visible(t, on);
             b.set_visible(v);
@@ -2055,12 +2208,10 @@ impl View for AgentsView {
                     let right = used.map_or("sin dato".into(), |u| format!("usado {u:.0} %"));
                     b.pack_start(&pair(&plain(name, "small"), &right, hot.then_some("orange")), false, false, 0);
                     if let Some(u) = used {
-                        let bar = gtk::LevelBar::for_interval(0.0, 100.0);
-                        bar.set_value(u.clamp(0.0, 100.0));
-                        if hot {
-                            bar.style_context().add_class("hot");
-                        }
-                        b.pack_start(&bar, false, false, 0);
+                        let bar = Bar::new(false);
+                        bar.set_value(Some(u / 100.0));
+                        bar.set_hot(hot);
+                        b.pack_start(bar.area(), false, false, 0);
                     }
                     if let Some(s) = sub {
                         info(&b, s);

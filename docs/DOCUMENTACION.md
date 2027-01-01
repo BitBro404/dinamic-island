@@ -67,9 +67,20 @@ este orden de prioridad:
 7. Los controles de la música, al pasar el ratón por su burbuja.
 8. La lengüeta, si «Esconder en pestaña» está activa (viene apagada) y no hay música ni llamada.
 
-**Apariencia:** en *Más → Apariencia* se elige el estilo: Muesca (negro sólido), **Cristal** (por defecto),
-Aurora (teñida con la carátula o el clima) o Papel (sigue el modo claro u oscuro del sistema). Se aplica al
-momento y se guarda como `style` (`A`, `B`, `C` o `D`) en `config.json`.
+**Temas:** en *Más → Temas* se elige el aspecto. Todo se aplica al momento y se guarda en `config.json`:
+
+- **Tema** (`style`): Windows (`W`), iOS (`I`) y **Material** (`M`, por defecto) flotan separados del borde. Muesca
+  (`A`), Cristal (`B`), Aurora (`C`, teñida con la carátula o el clima) y Papel (`D`) nacen del borde. Windows, iOS,
+  Material y Papel siguen el modo claro u oscuro del sistema.
+- **Colores** (`primary` y `secondary`, en `#rrggbb`; vacío es el del tema): el primario va en las barras, los botones
+  encendidos y la selección; el secundario es el fondo de la isla, las burbujas y el panel. Valen para todos los temas.
+  El texto pasa solo a claro u oscuro, y el primario se ajusta si se confunde con el fondo. Con un fondo de tono
+  medio, los colores de estado se acercan al del texto. Aurora no se tiñe si hay secundario propio.
+- **Tamaño** (`size`): `actual` (44 px de alto), **`compacto`** (32 px, por defecto) o `mini` (26 px).
+- **Barra de carga** (`bar`) y grosor de 2 a 6 px (`bar_width`): `tradicional`, **`serpenteante`** (por defecto),
+  `puntos`, `segmentos`, `pulso` o `ecualizador`. Se usa en la música, el volumen, las descargas y la cuota de los
+  agentes. Las animadas van a 20 cuadros por segundo, solo mientras se ven, y se detienen si el sistema tiene las
+  animaciones apagadas. La que menos gasta es la tradicional.
 
 **Burbujas de actividades:** lo que está en curso aparece como círculos al lado de la píldora,
 con un anillo de progreso cuando lo hay. Pasar el ratón por la de la música muestra título y
@@ -266,6 +277,7 @@ Necesita una webcam en `/dev/video0`. Viene **apagada**: actívala con la casill
 
 **Cómo decide:**
 1. `swayidle` avisa cuando no hay teclado ni ratón durante un rato (hasta 1 min).
+   Sin `swayidle` no hay bloqueo: la página de Presencia lo avisa. En KDE con Wayland también hace falta.
 2. Desde ese momento, cada 10 s la isla abre la cámara, busca una cara (OpenCV) y la vuelve a cerrar.
 3. Si nadie aparece durante **N minutos** (5 por defecto), la píldora muestra *«Nadie frente a la
    pantalla»* con una cuenta atrás de 30 s. Mover el ratón la cancela.

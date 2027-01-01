@@ -31,6 +31,22 @@ pub fn pretty(name: &str) -> String {
     }
 }
 
+/// Nadie tiene abierta una cámara, según el contador de uso de sus módulos del kernel.
+/// Evita recorrer los archivos abiertos de todos los procesos; ante cualquier duda responde `false`.
+pub fn cameras_idle(class: &std::path::Path) -> bool {
+    match std::fs::read_dir(class) {
+        Ok(devs) => devs.flatten().all(|d| {
+            std::fs::read_to_string(d.path().join("device/driver/module/refcnt")).is_ok_and(|n| n.trim() == "0")
+        }),
+        Err(_) => false,
+    }
+}
+
+/// `cameras_idle` en este equipo.
+pub fn no_camera_in_use() -> bool {
+    cameras_idle(std::path::Path::new("/sys/class/video4linux"))
+}
+
 /// Usuarios de `/dev/video*`, excluyendo la propia isla y los servicios PipeWire.
 pub fn camera_users(proc: &std::path::Path, propio: u32) -> Vec<String> {
     let mut users = Vec::new();

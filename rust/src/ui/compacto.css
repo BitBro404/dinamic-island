@@ -1,0 +1,12 @@
+.b-time { font-size: 13px; }
+.b-text, .c-text, .c-time { font-size: 12px; }
+.side .b-time { font-size: 16px; }
+.side .b-text { font-size: 11px; }
+separator.b-sep { min-width: 18px; }
+.bigclock { font-size: 24px; }
+.huge { font-size: 30px; }
+button.ctrl { min-width: 30px; min-height: 30px; border-radius: 15px; }
+button.tile { min-width: 36px; min-height: 36px; border-radius: 18px; }
+button.act { min-width: 42px; min-height: 42px; }
+button.big { min-width: 56px; min-height: 52px; }
+button.chip { padding: 3px 9px; }

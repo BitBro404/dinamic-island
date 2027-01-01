@@ -257,6 +257,14 @@ impl Actions for SysActions {
     }
 }
 
+const NO_IDLE: &str = "No detecta tu ausencia, así que no bloquea: sudo apt install swayidle";
+const IDLE_RETRY: Duration = Duration::from_secs(60);
+
+/// ¿Hay que lanzar el vigilante? `running` es el umbral del que corre; `failed`, hace cuánto falló el último intento.
+pub fn idle_due(running: Option<u32>, after: u32, failed: Option<Duration>) -> bool {
+    running != Some(after) && failed.is_none_or(|t| t >= IDLE_RETRY)
+}
+
 /// Inactividad con swayidle; reinicia el proceso cuando cambia el umbral.
 fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<std::process::Child> {
     let argv = crate::platform::idle::command_owned(after);
@@ -316,21 +324,27 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
     let deps = PresenceDeps::new(SysClock, worker, SysActions { changed: changed.clone() })
         .with_verifier(WorkerIdentity { model: model.clone() })
         .with_enabled(move || on2.load(Relaxed))
-        .with_busy(|| !crate::services::privacy::camera_users(std::path::Path::new("/proc"), std::process::id()).is_empty());
+        .with_busy(|| !crate::services::privacy::no_camera_in_use() && !crate::services::privacy::camera_users(std::path::Path::new("/proc"), std::process::id()).is_empty());
     let mut svc = PresenceService::new(Gallery::load(gallery_path()), config, deps);
     let mut idle: Option<(u32, std::process::Child)> = None;
+    let mut idle_failed: Option<Instant> = None;
     let mut result: Option<String> = None;
     let mut enrolling = false;
     loop {
         let on_now = on.load(Relaxed);
         // swayidle solo mientras la función está encendida
         let after = pr::check_after(svc.config.minutes, svc.config.warn) as u32;
-        if on_now && idle.as_ref().is_none_or(|(a, _)| *a != after) {
+        if idle.as_mut().is_some_and(|(_, c)| c.try_wait().ok().flatten().is_some()) {
+            idle = None; // se cerró solo
+            idle_failed = Some(Instant::now());
+        }
+        if on_now && idle_due(idle.as_ref().map(|(a, _)| *a), after, idle_failed.map(|t| t.elapsed())) {
             if let Some((_, mut c)) = idle.take() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
             idle = idle_watch(after, tx.clone()).map(|c| (after, c));
+            idle_failed = idle.is_none().then(Instant::now);
         } else if !on_now {
             if let Some((_, mut c)) = idle.take() {
                 let _ = c.kill();
@@ -350,7 +364,7 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
             Ok(PCmd::Enroll) => {
                 enrolling = true;
                 svc.set_enrolling(true);
-                publish(&svc, &snap, &changed, enrolling, &Some("Mirando…".into()), &error);
+                publish(&svc, &snap, &changed, enrolling, &Some("Mirando…".into()), &error, false);
                 result = Some(enroll(&mut svc, &model, &error));
                 enrolling = false;
                 svc.set_enrolling(false);
@@ -362,7 +376,7 @@ fn run(config: PresenceConfig, enabled: bool, rx: Receiver<PCmd>, tx: Sender<PCm
             probe(&cv, &mut probed);
         }
         svc.tick();
-        publish(&svc, &snap, &changed, enrolling, &result, &error);
+        publish(&svc, &snap, &changed, enrolling, &result, &error, on_now && idle.is_none());
     }
     if let Some((_, mut c)) = idle {
         let _ = c.kill();
@@ -390,8 +404,8 @@ fn enroll(svc: &mut PresenceService, model: &Arc<Mutex<ModelCheck>>, error: &Arc
     error.lock().ok().and_then(|e| e.clone()).unwrap_or_else(|| "No veo a nadie".into())
 }
 
-fn publish(svc: &PresenceService, snap: &Arc<Mutex<PresenceSnap>>, changed: &Arc<Mutex<bool>>, enrolling: bool, result: &Option<String>, error: &Arc<Mutex<Option<String>>>) {
-    let err = svc.error().map(String::from).or_else(|| error.lock().ok().and_then(|e| e.clone()));
+fn publish(svc: &PresenceService, snap: &Arc<Mutex<PresenceSnap>>, changed: &Arc<Mutex<bool>>, enrolling: bool, result: &Option<String>, error: &Arc<Mutex<Option<String>>>, no_idle: bool) {
+    let err = no_idle.then(|| NO_IDLE.into()).or_else(|| svc.error().map(String::from)).or_else(|| error.lock().ok().and_then(|e| e.clone()));
     let new = PresenceSnap {
         state: svc.state(),
         error: if svc.state() == pr::STATE_NO_CV { None } else { err },

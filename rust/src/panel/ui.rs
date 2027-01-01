@@ -7,6 +7,7 @@ use crate::pages::Page;
 use crate::panel::pages::{self, act_button, View};
 use crate::panel::Cmd;
 use crate::services::quick::Quick;
+use crate::ui::bars::Bar;
 use crate::ui::draw::{Spectrum, WeatherIcon};
 use crate::ui::pill_view::{media_buttons, set_play_icon, MediaCallback};
 use crate::ui::skins::Rgb;
@@ -14,7 +15,7 @@ use crate::ui::widgets::{button, icon_image, label, set_accent, Art, Tile};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
-use gtk::{Align, Grid, Image, Label, LevelBar, Orientation, Scale, Stack};
+use gtk::{Align, Grid, Image, Label, Orientation, Scale, Stack};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ struct Player {
     play: Image,
     pos: Label,
     len: Label,
-    bar: LevelBar,
+    bar: Bar,
 }
 
 /// Casillas en el orden en que se ven: clave, icono y nombre.
@@ -184,7 +185,7 @@ impl HomeView {
                 ("alarm-symbolic", "Alarma", "Temporizador", Cmd::Go("timer")),
                 ("system-shutdown-symbolic", "Energía", "Bloquear, suspender o apagar", Cmd::Go("power")),
                 ("preferences-system-symbolic", "Ajustes", "Configuración del sistema", Cmd::Settings("")),
-                ("view-more-symbolic", "Más", "Apariencia, herramientas y funciones", Cmd::Go("more")),
+                ("view-more-symbolic", "Más", "Temas, herramientas y funciones", Cmd::Go("more")),
             ],
         ];
         for items in rows {
@@ -287,14 +288,9 @@ impl HomeView {
         let play = media_buttons(&row, &media);
         let prog = gtk::Box::new(Orientation::Horizontal, 8);
         let (pos, len) = (plain("0:00", "time-small"), plain("0:00", "time-small"));
-        let bar = LevelBar::new();
-        bar.set_valign(Align::Center);
-        bar.set_hexpand(true);
-        for off in ["low", "high", "full"] {
-            bar.remove_offset_value(Some(off));
-        }
+        let bar = Bar::new(true);
         prog.pack_start(&pos, false, false, 0);
-        prog.pack_start(&bar, true, true, 0);
+        prog.pack_start(bar.area(), true, true, 0);
         prog.pack_start(&len, false, false, 0);
         let spec = button("spec", None, Some("Clic para pausar o reanudar"));
         spec.add(&spectrum.area);
@@ -393,11 +389,8 @@ impl HomeView {
             } else {
                 "--:--".into()
             });
-            p.bar.set_value(if known {
-                (m.position / m.length).min(1.0)
-            } else {
-                0.0
-            });
+            p.bar.set_value(Some(if known { m.position / m.length } else { 0.0 }));
+            p.bar.set_moving(c.playing);
         }
 
         if !self.scale.has_grab() {

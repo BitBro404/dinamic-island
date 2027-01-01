@@ -238,6 +238,7 @@ pub fn dots_centers(n: usize, width: f64) -> Vec<f64> {
 #[derive(Clone)]
 pub struct Art {
     pub area: gtk::DrawingArea,
+    size: std::rc::Rc<std::cell::Cell<i32>>,
     pixbuf: std::rc::Rc<RefCell<Option<gdk_pixbuf::Pixbuf>>>,
 }
 
@@ -248,10 +249,11 @@ impl Art {
         area.set_valign(gtk::Align::Center);
         let pixbuf: std::rc::Rc<RefCell<Option<gdk_pixbuf::Pixbuf>>> =
             std::rc::Rc::new(RefCell::new(None));
-        let buf = pixbuf.clone();
+        let size = std::rc::Rc::new(std::cell::Cell::new(size));
+        let (buf, side) = (pixbuf.clone(), size.clone());
         area.connect_draw(move |_, cr| {
-            let r = radius as f64;
-            let s = size as f64;
+            let s = side.get() as f64;
+            let r = (radius as f64).min(s / 2.0);
             cr.new_sub_path();
             cr.arc(s - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
             cr.arc(s - r, s - r, r, 0.0, std::f64::consts::FRAC_PI_2);
@@ -289,7 +291,12 @@ impl Art {
             let _ = cr.fill();
             gtk::glib::Propagation::Proceed
         });
-        Self { area, pixbuf }
+        Self { area, size, pixbuf }
+    }
+
+    pub fn set_size(&self, size: i32) {
+        self.size.set(size);
+        self.area.set_size_request(size, size);
     }
 
     pub fn set_pixbuf(&self, pb: Option<gdk_pixbuf::Pixbuf>) {

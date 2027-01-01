@@ -39,7 +39,7 @@ use crate::services::media::{self, MediaNow};
 use crate::services::netmon::{default_iface, local_ip, online_state, parse_active, sample_rates};
 use crate::services::poller::Poller;
 use crate::services::pomodoro::{Conf, Phase, Pomodoro};
-use crate::services::privacy::camera_users;
+use crate::services::privacy::{camera_users, no_camera_in_use};
 use crate::services::quick;
 use crate::services::reminders::Store;
 use crate::services::weather::{is_rainy, weather_desc, weather_kind};
@@ -320,6 +320,7 @@ pub struct Runtime {
     media_busy: bool,
     art_loading: Option<String>,
     quick_at: Option<Instant>,
+    cam_busy: bool,
     quick_gen: u64,
     /// La primera lectura no es un cambio: no avisa.
     quick_ready: bool,
@@ -398,6 +399,7 @@ impl Runtime {
             media_busy: false,
             art_loading: None,
             quick_at: None,
+            cam_busy: false,
             quick_gen: 0,
             quick_ready: false,
             config_dir: config_dir.to_path_buf(),
@@ -485,7 +487,7 @@ impl Runtime {
             (10_000, Self::check_agents as fn(&mut Self)),
             (300_000, |rt: &mut Self| rt.refresh_agents(false)),
             (3_000, Self::step_wait),
-            (4_000, |rt: &mut Self| rt.scan_servers(false)),
+            (4_000, Self::poll_servers),
             (60_000, |rt: &mut Self| rt.scan_git(false)),
             (300_000, Self::refresh_github),
             (30_000, |rt: &mut Self| rt.refresh_deploys(false)),
@@ -882,7 +884,25 @@ impl Runtime {
     }
 
     fn sample_privacy(&mut self) {
-        let cam = camera_users(Path::new("/proc"), std::process::id());
+        if no_camera_in_use() {
+            return self.publish_privacy(Vec::new());
+        }
+        if std::mem::replace(&mut self.cam_busy, true) {
+            return;
+        }
+        let weak = self.weak();
+        glib::MainContext::default().spawn_local(async move {
+            let cam = gio::spawn_blocking(|| camera_users(Path::new("/proc"), std::process::id())).await;
+            let Some(rt) = weak.upgrade() else { return };
+            let mut rt = rt.borrow_mut();
+            rt.cam_busy = false;
+            if let Ok(cam) = cam {
+                rt.publish_privacy(cam);
+            }
+        });
+    }
+
+    fn publish_privacy(&mut self, cam: Vec<String>) {
         let mic = self.core.borrow().meter.live().mic.clone();
         let call = cam.iter().any(|c| mic.contains(c));
         let antes = self.core.borrow().services.privacy.clone();
@@ -1487,7 +1507,7 @@ impl Runtime {
             },
             Cmd::ShowFile(path) => self.show_in_folder(&path),
             // los atiende la ventana o `Islands`, que guardan la página y las preferencias
-            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::TabBubbles(_) | Cmd::Feature(..) => {}
+            Cmd::Timer(_) | Cmd::Go(_) | Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::TabBubbles(_) | Cmd::Feature(..) => {}
             Cmd::Pomo(op) => {
                 let now = Instant::now();
                 match op {
@@ -2288,6 +2308,9 @@ struct Servers {
     recent: Vec<srv::Recent>,
     first: bool,
     busy: bool,
+    /// Última lectura de puertos y del estado del demonio de Docker.
+    at: Option<Instant>,
+    dockerd_at: Option<Instant>,
     /// Puertos o claves de Docker que se detuvieron desde la isla (no es una caída).
     stopping: std::collections::HashSet<String>,
     /// Puerto → comando que se relanza cuando el puerto quede libre.
@@ -2463,6 +2486,15 @@ fn changes(s: &gw::RepoStatus) -> u32 {
 }
 
 impl Runtime {
+    /// Cada 4 s con el panel abierto o algo a medias; plegada, cada 20 s: `ss` y Docker son lo más caro.
+    fn poll_servers(&mut self) {
+        let open = self.quick_at.is_some_and(|t| t.elapsed().as_secs() < 5);
+        let busy = !(self.sv.restart.is_empty() && self.sv.stopping.is_empty() && self.sv.docker_busy.is_empty());
+        if self.sv.at.is_none_or(|t| srv::scan_due(t.elapsed(), open || busy)) {
+            self.scan_servers(false);
+        }
+    }
+
     /// `ss` y `docker ps` en otro hilo; avisa cuando un servidor arranca o se cae.
     fn scan_servers(&mut self, manual: bool) {
         if !self.core.borrow().is_feature("servers") {
@@ -2477,13 +2509,15 @@ impl Runtime {
             return;
         }
         self.sv.busy = true;
+        self.sv.at = Some(Instant::now());
+        let ask_dockerd = manual || self.sv.dockerd_at.is_none_or(|t| t.elapsed().as_secs() >= 60);
         if manual {
             self.sv.hint = "Escaneando puertos…".into();
             self.publish_dev();
         }
         let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
-            let got = gio::spawn_blocking(|| {
+            let got = gio::spawn_blocking(move || {
                 let ss = exec::output("ss", &["-ltnpH"], &[]).ok().filter(|o| o.status.success())?;
                 let ss = String::from_utf8_lossy(&ss.stdout);
                 let (items, ports) = (srv::parse_ss(&ss, &srv::SysProc), srv::parse_ports(&ss));
@@ -2493,9 +2527,11 @@ impl Runtime {
                     .filter(|o| o.status.success())
                     .map(|o| srv::parse_docker_ps(&String::from_utf8_lossy(&o.stdout)));
                 let restarting = docker.as_deref().map(srv::restarting);
-                let dockerd = exec::output("systemctl", &["show", "-p", "LoadState", "-p", "ActiveState", "docker.service"], &[("LANG", "C")])
-                    .ok()
-                    .and_then(|o| srv::dockerd_state(&String::from_utf8_lossy(&o.stdout)));
+                let dockerd = ask_dockerd.then(|| {
+                    exec::output("systemctl", &["show", "-p", "LoadState", "-p", "ActiveState", "docker.service"], &[("LANG", "C")])
+                        .ok()
+                        .and_then(|o| srv::dockerd_state(&String::from_utf8_lossy(&o.stdout)))
+                });
                 Some((items, docker.map(|c| srv::docker_groups(&c)), ports, (restarting, dockerd)))
             })
             .await
@@ -2506,7 +2542,10 @@ impl Runtime {
             rt.sv.busy = false;
             match got {
                 Some((items, docker, ports, (restarting, dockerd))) => {
-                    rt.sv.dockerd = dockerd;
+                    if let Some(state) = dockerd {
+                        rt.sv.dockerd = state;
+                        rt.sv.dockerd_at = Some(Instant::now());
+                    }
                     rt.apply_servers(items, docker);
                     rt.apply_ports(ports, restarting);
                     if manual {

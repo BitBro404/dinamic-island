@@ -2,7 +2,7 @@
 
 use crate::core::CoreState;
 use crate::fmt::fmt_secs;
-use crate::ui::style::{BUB, BUB_GAP};
+use crate::ui::style;
 use std::collections::BTreeSet;
 
 pub const MORE_KEY: &str = "more";
@@ -88,7 +88,8 @@ pub fn bubble_tip(act: &Activity) -> String {
 
 /// Largo que ocupan las burbujas en el eje de acople.
 pub fn bubble_extension(n: usize) -> i32 {
-    n as i32 * (BUB + BUB_GAP)
+    let s = style::size();
+    n as i32 * (s.bub + s.gap)
 }
 
 fn act(key: &str, label: &str, icon: &str, accent: &str, page: &str, tip: String) -> Activity {
