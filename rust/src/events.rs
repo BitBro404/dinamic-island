@@ -387,9 +387,9 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         self.show(20.0, n);
     }
 
-    /// Tarjeta de la próxima reunión: el clic entra a ella.
+    /// Tarjeta del próximo evento: si es una videollamada, el clic entra.
     pub fn meeting(&mut self, m: &Meeting, now: f64) {
-        let app = format!("Reunión · {}", hm(m.start as f64, self.sink.clock24()));
+        let app = format!("{} · {}", m.kind(), hm(m.start as f64, self.sink.clock24()));
         let hint = if m.url.is_some() { "clic para entrar" } else { "clic para ver Mi día" };
         let body = format!("{} · {hint}", when(m.start, now));
         let mut n = Notice::card("x-office-calendar-symbolic", &app, &m.title, &body);

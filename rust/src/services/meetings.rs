@@ -1,4 +1,4 @@
-//! Tus reuniones de hoy y mañana en Google Calendar, leídas con Claude (`claude_read`). Solo lectura.
+//! Tus eventos de hoy y mañana en Google Calendar, leídas con Claude (`claude_read`). Solo lectura.
 //!
 //! No se guardan invitados ni descripciones: de ahí solo se saca si vas y el enlace para entrar.
 
@@ -25,13 +25,15 @@ pub struct Meeting {
     /// Segundos epoch.
     pub start: i64,
     pub end: i64,
+    #[serde(default)]
+    pub all_day: bool,
     /// Para entrar; solo Meet, Teams o Zoom.
     pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meetings {
-    /// Por hora de inicio.
+    /// Los de todo el día primero; después, por hora de inicio.
     pub items: Vec<Meeting>,
 }
 
@@ -49,7 +51,8 @@ impl Source for Meetings {
         let (from, to) = (day(today), day(today + 2.5 * 86_400.0));
         format!(
             "Call the Google Calendar list events tool exactly once with startTime \"{from}T00:00:00\", \
-endTime \"{to}T00:00:00\", orderBy \"startTime\", pageSize 50. Then reply only: ok"
+endTime \"{to}T00:00:00\", orderBy \"startTime\", pageSize 50, eventType [\"DEFAULT\", \"FROM_GMAIL\", \"FOCUS_TIME\", \
+\"OUT_OF_OFFICE\", \"WORKING_LOCATION\", \"BIRTHDAY\"]. Then reply only: ok"
         )
     }
 
@@ -61,26 +64,35 @@ endTime \"{to}T00:00:00\", orderBy \"startTime\", pageSize 50. Then reply only: 
             None => return None,
         };
         let mut items: Vec<_> = events.iter().filter_map(meeting).collect();
-        items.sort_by_key(|m| m.start);
+        items.sort_by_key(|m| (!m.all_day, m.start));
         Some(Self { items })
     }
 }
 
+/// Medianoche local de una fecha AAAA-MM-DD.
+fn date(v: &Value) -> Option<f64> {
+    let local = gtk::glib::TimeZone::local();
+    let d = gtk::glib::DateTime::from_iso8601(&format!("{}T00:00:00", v.as_str()?), Some(&local)).ok()?;
+    Some(d.to_unix() as f64)
+}
+
 fn meeting(v: &Value) -> Option<Meeting> {
     // los de todo el día traen `date` en lugar de `dateTime`
-    let (start, end) = (iso_ts(&v["start"]["dateTime"])?, iso_ts(&v["end"]["dateTime"])?);
-    let kind = v["eventType"].as_str().unwrap_or("DEFAULT");
+    let all_day = v["start"]["date"].is_string();
+    let at = |v: &Value| if all_day { date(&v["date"]) } else { iso_ts(&v["dateTime"]) };
+    let (start, end) = (at(&v["start"])?, at(&v["end"])?);
     let declined = v["attendees"].as_array().into_iter().flatten().any(|a| a["self"] == true && a["responseStatus"] == "declined");
-    if v["status"] == "cancelled" || declined || !["DEFAULT", "FROM_GMAIL"].contains(&kind) {
+    if v["status"] == "cancelled" || declined {
         return None;
     }
     let places = [&v["conferenceData"]["videoEntryPoint"]["uri"], &v["conferenceUrl"], &v["location"], &v["description"]];
     let title = Some(text(v, "summary")).filter(|t| !t.is_empty());
     Some(Meeting {
         id: text(v, "id"),
-        title: title.unwrap_or_else(|| "Reunión".into()),
+        title: title.unwrap_or_else(|| "Evento".into()),
         start: start as i64,
         end: end as i64,
+        all_day,
         url: places.into_iter().filter_map(Value::as_str).find_map(join_url),
     })
 }
@@ -103,10 +115,22 @@ fn join_url(text: &str) -> Option<String> {
 
 fn in_window(m: &Meeting, now: f64, before: f64) -> bool {
     let left = m.start as f64 - now;
-    left <= before && left > -AFTER
+    !m.all_day && left <= before && left > -AFTER
+}
+
+impl Meeting {
+    pub fn kind(&self) -> &'static str {
+        if self.url.is_some() { "Reunión" } else { "Evento" }
+    }
 }
 
 impl Meetings {
+    /// Lo de hoy que no ha terminado, aunque empezara antes.
+    pub fn today(&self, now: f64) -> impl Iterator<Item = &Meeting> {
+        let today = day(now); // AAAA-MM-DD se compara como texto
+        self.items.iter().filter(move |m| m.end as f64 > now && day(m.start as f64) <= today)
+    }
+
     /// La que está por empezar o acaba de hacerlo.
     pub fn near(&self, now: f64) -> Option<&Meeting> {
         self.items.iter().find(|m| in_window(m, now, BEFORE))

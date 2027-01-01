@@ -1804,7 +1804,7 @@ impl DayView {
         });
         frame.add(&entry);
         let list = List::new(2);
-        let meet = Synced::new("REUNIONES", "Sincronizar reuniones", cmd, Cmd::MeetingsSync);
+        let meet = Synced::new("CALENDARIO", "Sincronizar calendario", cmd, Cmd::MeetingsSync);
         let click = Synced::new("CLICKUP", "Sincronizar ClickUp", cmd, Cmd::ClickupSync);
         let body = vbox(0);
         body.pack_start(&list.area, false, false, 0);

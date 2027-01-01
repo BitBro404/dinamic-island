@@ -240,8 +240,8 @@ pub static FEATURES: &[Feature] = &[
     },
     Feature {
         key: "meetings",
-        title: "Reuniones en Mi día",
-        desc: "Tu próxima reunión de Google Calendar con cuenta atrás y botón para entrar. Claude lo lee cada 30 min y gasta algo de tu cuota",
+        title: "Calendario en Mi día",
+        desc: "Tus eventos de Google Calendar con cuenta atrás y botón para entrar a las reuniones. Claude lo lee cada 30 min y gasta algo de tu cuota",
     },
     Feature {
         key: "fx",

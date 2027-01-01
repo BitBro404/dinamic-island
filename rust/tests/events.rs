@@ -394,11 +394,12 @@ fn la_reunion_entra_con_un_clic_o_abre_mi_dia() {
     use isla_dinamica::services::meetings::Meeting;
     let mut s = sink();
     let url = "https://meet.google.com/abc-defg-hij".to_string();
-    let m = Meeting { id: "a".into(), title: "Daily".into(), start: 1_799_071_200, end: 1_799_072_000, url: Some(url.clone()) };
+    let m = Meeting { id: "a".into(), title: "Daily".into(), start: 1_799_071_200, end: 1_799_072_000, url: Some(url.clone()), ..Default::default() };
     EventRouter::new(&mut s).meeting(&m, 1_799_071_080.0);
     EventRouter::new(&mut s).meeting(&Meeting { url: None, ..m }, 1_799_071_080.0);
     let n = &s.shown[0];
     assert_eq!((n.title.as_deref(), n.body.as_deref()), (Some("Daily"), Some("en 2 min · clic para entrar")));
     assert_eq!((&n.action, n.cat), (&Action::OpenWeb(url), Some("call")));
+    assert!(n.app.as_deref().unwrap().starts_with("Reunión · ") && s.shown[1].app.as_deref().unwrap().starts_with("Evento · "));
     assert_eq!(s.shown[1].action, Action::OpenDay);
 }

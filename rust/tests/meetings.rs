@@ -19,11 +19,11 @@ fn read(events: Vec<Value>) -> Vec<Meeting> {
 }
 
 fn meeting(id: &str, start: i64) -> Meeting {
-    Meeting { id: id.into(), title: id.into(), start, end: start + 1800, url: None }
+    Meeting { id: id.into(), title: id.into(), start, end: start + 1800, ..Default::default() }
 }
 
 #[test]
-fn lee_solo_lo_que_es_una_reunion() {
+fn lee_todos_los_eventos_menos_cancelados_y_rechazados() {
     let me = |r: &str| json!({"attendees": [{"email": "otra@example.com", "responseStatus": "declined"}, {"self": true, "responseStatus": r}]});
     let got = read(vec![
         event("tarde", json!({"start": {"dateTime": "2027-01-04T15:00:00Z"}, "end": {"dateTime": "2027-01-04T16:00:00Z"}})),
@@ -31,13 +31,16 @@ fn lee_solo_lo_que_es_una_reunion() {
         event("sin responder", me("needsAction")),
         event("rechazada", me("declined")),
         event("cancelada", json!({"status": "cancelled"})),
-        event("todo el día", json!({"start": {"date": "2027-01-04"}, "end": {"date": "2027-01-05"}})),
+        event("festivo", json!({"eventType": "BIRTHDAY", "start": {"date": "2027-01-04"}, "end": {"date": "2027-01-06"}})),
         event("concentración", json!({"eventType": "FOCUS_TIME"})),
         event("privada", json!({"summary": null})),
     ]);
     let seen: Vec<_> = got.iter().map(|m| (m.title.as_str(), m.start)).collect();
-    assert_eq!(seen, [("daily", T0), ("sin responder", T0), ("Reunión", T0), ("tarde", T0 + 3600)]);
-    assert_eq!(got[0].end, T0 + 1800);
+    assert_eq!(seen[1..], [("daily", T0), ("sin responder", T0), ("concentración", T0), ("Evento", T0), ("tarde", T0 + 3600)]);
+    assert_eq!(got[1].end, T0 + 1800);
+    // los de todo el día van primero y duran hasta la medianoche local del último
+    assert_eq!((seen[0].0, got[0].all_day, got[1].all_day, got[0].end - got[0].start), ("festivo", true, false, 2 * 86_400));
+    assert_eq!(isla_dinamica::services::daytasks::midnight(got[0].start as f64), got[0].start);
 }
 
 #[test]
@@ -77,6 +80,21 @@ fn la_burbuja_va_de_15_min_antes_a_5_despues() {
 }
 
 #[test]
+fn los_de_todo_el_dia_ni_cuentan_ni_avisan() {
+    let l = Meetings { items: vec![Meeting { all_day: true, ..meeting("a", T0) }, meeting("b", T0 + 60)] };
+    assert_eq!(l.near(T0 as f64).map(|m| m.id.as_str()), Some("b"));
+    assert_eq!(l.due(T0 as f64, &mut Vec::new()).len(), 1);
+}
+
+#[test]
+fn hoy_muestra_lo_que_no_ha_terminado() {
+    let day = |id: &str, from: i64, days: i64| Meeting { all_day: true, end: T0 + (from + days) * 86_400, ..meeting(id, T0 + from * 86_400) };
+    let l = Meetings { items: vec![day("viaje", -1, 3), day("mañana", 1, 1), meeting("pasada", T0 - 7200), meeting("ahora", T0 - 600), meeting("luego", T0 + 600)] };
+    let ids: Vec<_> = l.today(T0 as f64).map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["viaje", "ahora", "luego"]);
+}
+
+#[test]
 fn avisa_una_vez_dos_minutos_antes() {
     let mut l = Meetings { items: vec![meeting("a", T0)] };
     let mut told = Vec::new();
@@ -112,10 +130,10 @@ fn la_burbuja_cuenta_y_se_puede_apagar() {
     use isla_dinamica::pages::data::{DayInfo, MeetingsInfo};
     use isla_dinamica::{core::CoreState, ui::bubbles::activities};
     let mut core = CoreState::new();
-    core.services.tools.day = DayInfo { meetings: Some(MeetingsInfo { near: Some((T0, "Daily".into())), ..Default::default() }), ..Default::default() };
+    core.services.tools.day = DayInfo { meetings: Some(MeetingsInfo { near: Some(Meeting { title: "Daily".into(), ..meeting("a", T0) }), ..Default::default() }), ..Default::default() };
     let now = T0 as f64 - 450.0;
     assert!(activities(&core, now, None).is_empty(), "apagada de fábrica");
     core.feature("meetings", true);
     let a = &activities(&core, now, None)[0];
-    assert_eq!((a.key.as_str(), a.page.as_str(), a.tip.as_str(), a.progress), ("meeting", "day", "Daily · en 8 min", Some(0.5)));
+    assert_eq!((a.label.as_deref(), a.page.as_str(), a.tip.as_str(), a.progress), (Some("Evento"), "day", "Daily · en 8 min", Some(0.5)));
 }

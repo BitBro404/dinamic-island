@@ -459,7 +459,7 @@ fn reuniones_en_mi_dia() {
         });
         (b, l)
     };
-    assert!(!ver(&p).1.iter().any(|x| x == "REUNIONES"));
+    assert!(!ver(&p).1.iter().any(|x| x == "CALENDARIO"));
     let meet = "https://meet.google.com/abc-defg-hij";
     let con = MeetRow { title: "Daily".into(), sub: "09:00 – 09:15 · en 5 min".into(), accent: Some("orange"), url: Some(meet.into()) };
     let sin = MeetRow { title: "Presencial".into(), ..Default::default() };
@@ -475,23 +475,23 @@ fn reuniones_en_mi_dia() {
         })
     });
     let (b, l) = ver(&p);
-    for t in ["REUNIONES", "hace 3 min", "Daily", "09:00 – 09:15 · en 5 min", "Presencial"] {
+    for t in ["CALENDARIO", "hace 3 min", "Daily", "09:00 – 09:15 · en 5 min", "Presencial"] {
         assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
     }
     assert_eq!(l.iter().filter(|x| *x == "Entrar").count(), 1, "{l:?}");
     for x in &b {
         let text = x.child().and_then(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
-        if text.as_deref() == Some("Entrar") || x.tooltip_text().is_some_and(|t| t == "Sincronizar reuniones") {
+        if text.as_deref() == Some("Entrar") || x.tooltip_text().is_some_and(|t| t == "Sincronizar calendario") {
             x.clicked();
         }
     }
     let mut got = sent.borrow().clone();
     got.sort();
     assert_eq!(got, [meet, "sync"]);
-    c.day.meetings = Some(MeetingsInfo { error: Some("Conecta Google Calendar".into()), empty: "No te quedan reuniones hoy", ..Default::default() });
+    c.day.meetings = Some(MeetingsInfo { error: Some("Conecta Google Calendar".into()), empty: "No te quedan eventos hoy", ..Default::default() });
     p.render(&c);
     let l = ver(&p).1;
-    assert!(["Conecta Google Calendar", "No te quedan reuniones hoy"].iter().all(|t| l.iter().any(|x| x == t)), "{l:?}");
+    assert!(["Conecta Google Calendar", "No te quedan eventos hoy"].iter().all(|t| l.iter().any(|x| x == t)), "{l:?}");
 }
 
 /// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.

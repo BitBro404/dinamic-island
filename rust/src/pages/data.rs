@@ -372,8 +372,8 @@ pub struct MeetRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeetingsInfo {
     pub rows: Vec<MeetRow>,
-    /// La que está por empezar: cuándo (epoch) y título.
-    pub near: Option<(i64, String)>,
+    /// El que está por empezar.
+    pub near: Option<crate::services::meetings::Meeting>,
     pub note: String,
     pub error: Option<String>,
     pub empty: &'static str,

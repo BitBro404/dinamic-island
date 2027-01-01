@@ -2059,24 +2059,22 @@ impl Runtime {
         });
     }
 
-    /// Las de hoy que no han terminado.
     fn meetings_info(&self, now: f64) -> MeetingsInfo {
         let f = &self.meetings;
         let h24 = self.core.borrow().clock24();
-        let today = daytasks::day(now);
         let row = |m: &meetings::Meeting| {
-            let near = m.start as f64 - now <= meetings::BEFORE;
+            let near = !m.all_day && m.start as f64 - now <= meetings::BEFORE;
             let hours = format!("{} – {}", crate::fmt::hm(m.start as f64, h24), crate::fmt::hm(m.end as f64, h24));
-            let sub = if near { format!("{hours} · {}", meetings::when(m.start, now)) } else { hours };
+            let sub = if m.all_day { "Todo el día".into() } else if near { format!("{hours} · {}", meetings::when(m.start, now)) } else { hours };
             MeetRow { title: m.title.clone(), sub, accent: near.then_some("orange"), url: m.url.clone() }
         };
-        let rows = f.list.items.iter().filter(|m| m.end as f64 > now && daytasks::day(m.start as f64) == today).map(row);
+        let rows = f.list.today(now).map(row);
         MeetingsInfo {
             rows: rows.collect(),
-            near: f.list.near(now).map(|m| (m.start, m.title.clone())),
+            near: f.list.near(now).cloned(),
             note: if f.busy { "Sincronizando…".into() } else { f.at.map(|at| agents::ago_text(at, now)).unwrap_or_default() },
             error: f.error.as_ref().map(|e| e.text("Google Calendar")),
-            empty: if f.at.is_some() { "No te quedan reuniones hoy" } else { "" },
+            empty: if f.at.is_some() { "No te quedan eventos hoy" } else { "" },
         }
     }
 

@@ -1,6 +1,6 @@
 # Próxima reunión
 
-Estado: **hecho, sin commit; falta probarlo con una reunión real** (2027-01-01). Rama `feat/reuniones`, desde `feat/no-molestar`.
+Estado: **hecho** (2027-01-01). Rama `feat/reuniones`, desde `feat/no-molestar`.
 
 ## Objetivo
 
