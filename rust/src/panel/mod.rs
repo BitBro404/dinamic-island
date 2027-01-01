@@ -30,6 +30,13 @@ pub enum Cmd {
     OpenFile(String),
     ShowFile(String),
     Style(&'static str),
+    /// Talla de la isla, barra de carga y grosor de la barra.
+    Size(&'static str),
+    Bar(&'static str),
+    BarWidth(u32),
+    /// Color propio en `#rrggbb`; vacío, el del tema.
+    Primary(String),
+    Secondary(String),
     /// Estilo de las burbujas de la pestaña (A–E).
     TabBubbles(&'static str),
     Feature(&'static str, bool),
@@ -162,7 +169,7 @@ use crate::pages::states::PowerAction;
 use crate::ui::bubbles::bubble_extension;
 use crate::pages::FEATURES;
 use crate::ui::skins;
-use crate::ui::style::W_EXP;
+use crate::ui::style;
 
 /// Página que abre un clic. Solo en la píldora compacta y no justo tras soltar un arrastre.
 pub fn tap_page(view: &str, bubble_page: Option<&str>, since_drag: f64) -> Option<String> {
@@ -188,7 +195,7 @@ pub fn scroll_delta(view: &str, dir: i32) -> Option<i32> {
 
 /// Tamaño del panel: ancho fijo y alto natural con tope de 580 (`_pill_expanded`).
 pub fn panel_size(natural_h: i32) -> (i32, i32) {
-    (W_EXP, natural_h.min(580))
+    (style::size().panel, natural_h.min(580))
 }
 
 /// Tamaño pedido al `Stack`: el marco menos lo que ocupan las burbujas.

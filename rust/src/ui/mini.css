@@ -1,0 +1,7 @@
+.b-time { font-size: 12px; }
+.b-text, .c-text, .c-time { font-size: 11px; }
+.side .b-time { font-size: 14px; }
+button.big { min-width: 48px; padding: 2px; }
+button.big label { font-size: 10px; }
+button.chip { padding: 3px 7px; }
+button.chip label { font-size: 11px; }

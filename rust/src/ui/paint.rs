@@ -1,8 +1,8 @@
 //! Forma de la isla con Cairo: muesca que nace del borde, burbujas y tarjetas con sombra (`ui/paint.py`).
 
 use crate::ui::bubbles::{bubble_extension, bubble_rects, Activity};
-use crate::ui::skins::{notch_path, rgb, Rgb, Rgba, Seg, Skin, FLARE, RADIUS};
-use crate::ui::style::{BUB, BUB_GAP};
+use crate::ui::skins::{notch_path, round_path, Rgb, Rgba, Seg, Skin, FLARE, RADIUS};
+use crate::ui::style;
 use gtk::cairo::{Context, FillRule, LineCap, LinearGradient, Operator};
 
 /// Color del borde/anillo según acento (None = gris), espejo de `BubblesMixin.RING`.
@@ -59,6 +59,22 @@ pub fn pad_for_edge(edge: &str, card: bool) -> (i32, i32, i32, i32) {
         ("bottom", true) => (16, 24, 16, 0),
         ("left", true) => (0, 16, 24, 16),
         (_, true) => (24, 16, 0, 16),
+    }
+}
+
+/// El sitio de `pad_for_edge`, más la separación con el borde si el tema flota; la pestaña siempre va pegada.
+pub fn pad_for(edge: &str, view: &str, floating: bool) -> (i32, i32, i32, i32) {
+    let card = view == "card";
+    if !floating || view == "tab" {
+        return pad_for_edge(edge, card);
+    }
+    // 1 px por lado: si no, la ventana corta medio filo
+    let (l, t, r, b) = if card { pad_for_edge(edge, true) } else { (1, 1, 1, 1) };
+    match edge {
+        "bottom" => (l, t, r, style::FLOAT),
+        "left" => (style::FLOAT, t, r, b),
+        "right" => (l, t, style::FLOAT, b),
+        _ => (l, style::FLOAT, r, b),
     }
 }
 
@@ -126,20 +142,20 @@ fn rrect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 /// Burbujas al lado de la muesca, con su anillo de progreso.
 fn paint_bubbles(cr: &Context, w: f64, h: f64, vertical: bool, acts: &[Activity], skin: &Skin) {
     use std::f64::consts::{FRAC_PI_2, TAU};
-    let size = BUB as f64;
-    let rects = bubble_rects(acts.len(), w, h, vertical, size, BUB_GAP as f64);
+    let (size, gap) = (style::size().bub as f64, style::size().gap as f64);
+    let rects = bubble_rects(acts.len(), w, h, vertical, size, gap);
     for ((x, y), act) in rects.into_iter().zip(acts) {
         let r = size / 2.0;
         let (cx, cy) = (x + r, y + r);
         let (f, e) = (skin.fill[0], skin.edge[1]);
-        cr.arc(cx, cy, r, 0.0, TAU);
+        rrect(cr, x, y, size, size, r.min(skin.radius[1]));
         cr.set_source_rgba(f.0, f.1, f.2, skin.alpha);
         let _ = cr.fill_preserve();
         cr.set_source_rgba(e.0, e.1, e.2, e.3);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
         if let Some(prog) = act.progress {
-            let fg = rgb(skin.fg);
+            let fg = skin.fg;
             cr.set_line_width(2.5);
             cr.set_source_rgba(fg.0, fg.1, fg.2, 0.14);
             cr.arc(cx, cy, r - 3.0, 0.0, TAU);
@@ -177,7 +193,7 @@ fn text_at(cr: &Context, t: &str, c: (f64, f64, f64), x: f64, cy: f64) {
 /// Burbujas que cuelgan de la pestaña: muescas, gotas, cuentas, carpetas o puntos.
 fn paint_tab_bubbles(cr: &Context, style: &str, edge: &str, rects: &[crate::ui::tabbub::Rect], acts: &[Activity], skin: &Skin) {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
-    let (f, e, fg) = (skin.fill[0], skin.edge[1], rgb(skin.fg));
+    let (f, e, fg) = (skin.fill[0], skin.edge[1], skin.fg);
     for (i, (&(x, y, rw, rh), a)) in rects.iter().zip(acts).enumerate() {
         let accent = ring_color(a.accent.as_deref());
         let color = if a.accent.is_some() { accent } else { fg };
@@ -322,10 +338,10 @@ pub fn paint(cr: &Context, s: &Scene) {
     if s.view == "tab" {
         // la raya conserva su grosor, pegada a su borde; las burbujas cuelgan hacia dentro
         let edge = s.edge.unwrap_or(if s.vertical { "left" } else { "top" });
-        let (len, thick) = (crate::ui::style::TAB_LEN as f64, crate::ui::style::TAB_THICK as f64);
-        let style = crate::ui::tabbub::current();
-        let (tab, rects) = crate::ui::tabbub::place(style, edge, w, h, len, thick, s.bubbles);
-        paint_tab_bubbles(cr, style, edge, &rects, s.bubbles, s.skin);
+        let (len, thick) = (style::size().tab_len as f64, style::size().tab_thick as f64);
+        let kind = crate::ui::tabbub::current();
+        let (tab, rects) = crate::ui::tabbub::place(kind, edge, w, h, len, thick, s.bubbles);
+        paint_tab_bubbles(cr, kind, edge, &rects, s.bubbles, s.skin);
         cr.translate(tab.0, tab.1);
         (w, h) = (tab.2, tab.3);
     } else if s.view == "compact" && !s.bubbles.is_empty() {
@@ -337,7 +353,11 @@ pub fn paint(cr: &Context, s: &Scene) {
             w = (w - ext).max(1.0);
         }
     }
-    let path = notch_path(s.edge, w, h);
+    let path = if s.skin.floating && s.view != "tab" {
+        round_path(w, h, s.skin.radius[0])
+    } else {
+        notch_path(s.edge, w, h)
+    };
     if s.view == "card" {
         paint_card(cr, &path, w, h, s);
     } else {
@@ -360,7 +380,7 @@ pub fn paint(cr: &Context, s: &Scene) {
 
 /// Raya al centro de la pestaña de la isla escondida.
 fn paint_tab(cr: &Context, w: f64, h: f64, s: &Scene) {
-    let fg = rgb(s.skin.fg);
+    let fg = s.skin.fg;
     if s.unread {
         cr.set_source_rgba(1.0, 0.27, 0.23, 0.95);
     } else {

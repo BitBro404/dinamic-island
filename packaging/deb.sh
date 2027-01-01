@@ -30,7 +30,7 @@ Maintainer: Luis Pichón <209288003+BitBro404@users.noreply.github.com>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
 Depends: $DEPENDS
 Recommends: network-manager, pulseaudio-utils, wireplumber, wl-clipboard
-Suggests: gh, git, python3-opencv, opencv-data, python3-gi-cairo, gir1.2-gtk-3.0
+Suggests: gh, git, python3-opencv, opencv-data, swayidle, python3-gi-cairo, gir1.2-gtk-3.0
 Section: utils
 Priority: optional
 Homepage: https://github.com/BitBro404/dinamic-island

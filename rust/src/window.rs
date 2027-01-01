@@ -20,11 +20,11 @@ use crate::ui::bubbles::{activities, bubble_rects, bubble_slots, Activity};
 use crate::ui::dock::{
     dock_xy, drop_position, layer_layout, nearest_edge, x11_origin, LayerLayout, DRAG_MIN,
 };
-use crate::ui::paint::{pad_for_edge, paint, Scene};
+use crate::ui::paint::{pad_for, paint, Scene};
 use crate::ui::pill::{pick_pill, PillState};
 use crate::ui::pill_view::{IdleSpec, NoteSpec, PillView};
 use crate::ui::skins::{self, skin_for, tinted, weather_tint, Rgb};
-use crate::ui::style::{self, H};
+use crate::ui::style;
 use crate::ui::tab::tab_shows;
 use crate::ui::view::{fit, frame_size};
 use gtk::gio::{self, DBusCallFlags};
@@ -364,7 +364,7 @@ impl IslandWindow {
             vertical: Cell::new(false),
             state: RefCell::new(State {
                 placement: Placement::new(&win, monitor, backend),
-                spring: Spring::new(130, H),
+                spring: Spring::new(130, style::size().h),
                 animating: false,
                 view_name: "compact".into(),
                 pending: None,
@@ -391,7 +391,7 @@ impl IslandWindow {
         });
         Self::connect(&inner);
         let w = Self { inner };
-        w.show_view("compact", (130, H));
+        w.show_view("compact", (130, style::size().h));
         if hidden {
             w.hide();
         } else {
@@ -525,7 +525,7 @@ impl IslandWindow {
         let i = &self.inner;
         let edge = i.edge();
         let mut s = i.state.borrow_mut();
-        let pad = pad_for_edge(&edge, name == "card");
+        let pad = pad_for(&edge, name, skins::current().floating);
         let movido = pad != s.pad;
         if movido {
             s.pad = pad;
@@ -534,7 +534,7 @@ impl IslandWindow {
         }
         let (w, h) = if name == "tab" {
             // las burbujas cuelgan de la pestaña hacia dentro, en el estilo elegido
-            let (len, thick) = (style::TAB_LEN as f64, style::TAB_THICK as f64);
+            let (len, thick) = (style::size().tab_len as f64, style::size().tab_thick as f64);
             let (w, h) = crate::ui::tabbub::size(crate::ui::tabbub::current(), &edge, len, thick, &s.bubbles);
             (w.ceil() as i32, h.ceil() as i32)
         } else {
@@ -628,7 +628,7 @@ impl IslandWindow {
                 let s = &core.services;
                 i.panel.home.set_art(s.art.as_ref(), s.art_color);
                 i.panel.home.set_quick(&s.quick);
-                let alto = i.view.natural_height("panel", style::W_EXP);
+                let alto = i.view.natural_height("panel", style::size().panel);
                 self.show_view("panel", panel_size(alto));
             }
             "event" | "card_hold" => {
@@ -641,7 +641,7 @@ impl IslandWindow {
             }
             "media" => self.show_media(core),
             "tab" => {
-                let (l, t) = (style::TAB_LEN, style::TAB_THICK);
+                let (l, t) = (style::size().tab_len, style::size().tab_thick);
                 let size = if i.vertical.get() { (t, l) } else { (l, t) };
                 // las mismas burbujas que en reposo; las pinta Cairo colgando de la pestaña
                 let slots = bubble_slots(&acts, &BTreeSet::new(), style::BUB_MAX, core.is_feature("bub_more"));
@@ -685,10 +685,10 @@ impl IslandWindow {
         i.view.bubbles.set_activities(&slots, core.services.art.as_ref());
         i.state.borrow_mut().bubbles = slots;
         let base = if i.vertical.get() {
-            let alto = i.view.natural_height("compact", style::W_SIDE);
-            (style::W_SIDE, alto)
+            let alto = i.view.natural_height("compact", style::size().side);
+            (style::size().side, alto)
         } else {
-            (i.view.natural_width("compact"), H)
+            (i.view.natural_width("compact"), style::size().h)
         };
         self.show_view("compact", base);
     }
@@ -716,7 +716,7 @@ impl IslandWindow {
         let view = &self.inner.view;
         if ev.kind == "card" {
             view.card(ev, time, hold);
-            self.show_view("card", (style::W_CARD, view.natural_height("card", style::W_CARD)));
+            self.show_view("card", (style::size().card, view.natural_height("card", style::size().card)));
             return;
         }
         let mut note = NoteSpec {
@@ -747,7 +747,7 @@ impl IslandWindow {
             (lo, hi) = (330, 330);
         }
         view.note(&note);
-        self.show_view("note", (fit(view.natural_width("note"), lo, hi), H));
+        self.show_view("note", (fit(view.natural_width("note"), lo, hi), style::size().h));
     }
 
     pub fn hide(&self) {
@@ -902,11 +902,11 @@ impl Inner {
         if !matches!(s.view_name.as_str(), "compact" | "tab") {
             return None;
         }
-        let (size, gap) = (style::BUB as f64, style::BUB_GAP as f64);
+        let (size, gap) = (style::size().bub as f64, style::size().gap as f64);
         let (x, y) = (x - s.pad.0 as f64, y - s.pad.1 as f64);
         let [w, h] = s.spring.cur;
         if s.view_name == "tab" {
-            let (len, thick) = (style::TAB_LEN as f64, style::TAB_THICK as f64);
+            let (len, thick) = (style::size().tab_len as f64, style::size().tab_thick as f64);
             let (_, rects) = crate::ui::tabbub::place(crate::ui::tabbub::current(), &self.edge(), w, h, len, thick, &s.bubbles);
             // los puntos (E) son diminutos: se acepta un margen alrededor
             return rects.iter().position(|(bx, by, bw, bh)| (bx - 3.0..=bx + bw + 3.0).contains(&x) && (by - 3.0..=by + bh + 3.0).contains(&y));
@@ -1313,11 +1313,6 @@ impl Islands {
                 win.update(&mut self.core.borrow_mut());
                 self.refresh_quick();
             }
-            Ui::Cmd(Cmd::TabBubbles(key)) => {
-                self.config.extra.insert("tab_bubbles".into(), key.into());
-                self.save_config();
-                self.apply_skin();
-            }
             Ui::Cmd(c @ Cmd::PomoConf(..)) => {
                 if let Cmd::PomoConf(work, short, long, every, auto) = c {
                     let p = &mut self.config.pomodoro;
@@ -1326,8 +1321,18 @@ impl Islands {
                 }
                 self.runtime.borrow_mut().command(c);
             }
-            Ui::Cmd(Cmd::Style(key)) => {
-                self.config.extra.insert("style".into(), key.into());
+            Ui::Cmd(c @ (Cmd::Style(_) | Cmd::Size(_) | Cmd::Bar(_) | Cmd::BarWidth(_) | Cmd::Primary(_) | Cmd::Secondary(_) | Cmd::TabBubbles(_))) => {
+                let (key, value) = match c {
+                    Cmd::Style(k) => ("style", k.into()),
+                    Cmd::Size(k) => ("size", k.into()),
+                    Cmd::Bar(k) => ("bar", k.into()),
+                    Cmd::TabBubbles(k) => ("tab_bubbles", k.into()),
+                    Cmd::Primary(c) => ("primary", c.into()),
+                    Cmd::Secondary(c) => ("secondary", c.into()),
+                    Cmd::BarWidth(px) => ("bar_width", px.into()),
+                    _ => return,
+                };
+                self.config.extra.insert(key.into(), value);
                 self.save_config();
                 self.apply_skin();
             }
@@ -1389,10 +1394,16 @@ impl Islands {
         }
     }
 
-    /// Aplica el estilo guardado; «Papel» sigue el modo claro u oscuro del escritorio.
+    /// Aplica tema, talla y barra guardados; los temas flotantes y «Papel» siguen el modo claro u oscuro del escritorio.
     fn apply_skin(&self) {
         let dark = self.settings.as_ref().is_some_and(|s| s.string("color-scheme") == "prefer-dark");
-        skins::apply(skin_for(self.config.style(), dark));
+        let skin = skins::with_colors(skin_for(self.config.style(), dark), self.config.colors());
+        style::set_size(self.config.size(), skin.floating);
+        crate::ui::bars::set(self.config.bar(), self.config.bar_width());
+        skins::apply(skin);
+        for win in self.windows.values() {
+            win.inner.view.apply_size();
+        }
         crate::ui::tabbub::set(self.config.extra.get("tab_bubbles").and_then(|v| v.as_str()).unwrap_or(crate::ui::tabbub::DEFAULT));
         self.update_all();
         for win in self.windows.values() {

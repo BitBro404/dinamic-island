@@ -181,6 +181,12 @@ fn capitalize(s: &str) -> String {
     })
 }
 
+/// ¿Toca mirar los puertos? Con prisa (panel abierto o una parada en curso), cada 4 s; si no, cada 20.
+pub fn scan_due(since: std::time::Duration, hurry: bool) -> bool {
+    // medio segundo de margen: el sondeo no cae clavado en su hora
+    since.as_millis() >= if hurry { 3_500 } else { 19_500 }
+}
+
 /// Servidores (uno por puerto) a partir de `ss -ltnpH`.
 pub fn parse_ss<I: ProcInspector>(text: &str, proc: &I) -> BTreeMap<u16, ServerItem> {
     let mut found = BTreeMap::new();

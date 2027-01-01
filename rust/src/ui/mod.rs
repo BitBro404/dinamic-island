@@ -7,6 +7,7 @@ pub mod draw;
 pub mod paint;
 pub mod pill;
 pub mod pill_view;
+pub mod bars;
 pub mod skins;
 pub mod style;
 pub mod tab;

@@ -667,3 +667,33 @@ mod tareas_del_dia {
         let _ = std::fs::remove_dir_all(&p);
     }
 }
+
+#[test]
+fn camara_libre_solo_si_el_kernel_lo_confirma() {
+    use isla_dinamica::services::privacy::cameras_idle;
+    let class = std::env::temp_dir().join(format!("isla-video-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&class);
+    assert!(!cameras_idle(&class), "sin sysfs no se sabe");
+    std::fs::create_dir_all(&class).unwrap();
+    assert!(cameras_idle(&class), "sin cámaras no hay quien las use");
+    let set = |dev: &str, n: &str| {
+        let m = class.join(dev).join("device/driver/module");
+        std::fs::create_dir_all(&m).unwrap();
+        std::fs::write(m.join("refcnt"), n).unwrap();
+    };
+    set("video0", "0\n");
+    assert!(cameras_idle(&class));
+    set("video1", "1\n");
+    assert!(!cameras_idle(&class));
+    std::fs::remove_file(class.join("video1/device/driver/module/refcnt")).unwrap();
+    assert!(!cameras_idle(&class), "sin contador hay que mirar los procesos");
+    std::fs::remove_dir_all(&class).unwrap();
+}
+
+#[test]
+fn los_puertos_se_miran_menos_con_la_isla_plegada() {
+    use isla_dinamica::dev::servers::scan_due;
+    use std::time::Duration;
+    let s = Duration::from_secs;
+    assert!(scan_due(s(4), true) && !scan_due(s(4), false) && scan_due(s(20), false) && !scan_due(s(1), true));
+}
