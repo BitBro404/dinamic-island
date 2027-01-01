@@ -296,6 +296,8 @@ pub struct Runtime {
     meetings: meetings::Feed,
     /// Reuniones ya anunciadas.
     told: Vec<(String, i64)>,
+    /// Y las que ya se dijo que terminaron.
+    told_over: Vec<(String, i64)>,
     /// Recordatorios que ya sonaron en la última hora (texto, cuándo).
     fired: Vec<(String, f64)>,
     history: History,
@@ -378,6 +380,7 @@ impl Runtime {
             clickup: clickup::Feed::load(config_dir),
             meetings: meetings::Feed::load(config_dir),
             told: Vec::new(),
+            told_over: Vec::new(),
             fired: Vec::new(),
             history: History::new(),
             net_prev: None,
@@ -739,6 +742,12 @@ impl Runtime {
                 let now = epoch();
                 for m in self.meetings.list.due(now, &mut self.told) {
                     EventRouter::new(&mut *self.core.borrow_mut()).meeting(&m, now);
+                }
+                for m in meetings::ended(&self.meetings.list.items, now, &mut self.told_over) {
+                    if !self.day.logged(&m.id) {
+                        let resume = self.day.held().map(|t| t.text.as_str());
+                        EventRouter::new(&mut *self.core.borrow_mut()).meeting_over(&m, m.secs_today(now), resume);
+                    }
                 }
             }
         }
@@ -1648,17 +1657,23 @@ impl Runtime {
             Cmd::MeetingsSync => self.refresh_meetings(true),
             Cmd::MeetJoin(url) => {
                 // si no, ese rato contaría como tarea y como reunión
-                self.day.pause(epoch());
+                self.day.hold(epoch());
                 self.core.borrow_mut().open_web(&url);
                 self.publish_tools();
             }
-            Cmd::MeetLog(text) => match daytasks::parse_meeting(&text) {
-                Some((name, secs)) => {
+            Cmd::MeetLog(text) => {
+                if let Some((name, secs)) = daytasks::parse_meeting(&text) {
                     self.day.log_meeting(None, &name, secs, epoch());
                     self.publish_tools();
                 }
-                None => self.aviso(4.0, "dialog-information-symbolic", "Falta la duración: «Diseño 45 min»", None),
-            },
+            }
+            Cmd::MeetDone(id) => {
+                let held = self.day.held().map(|t| t.id.clone());
+                self.command(Cmd::MeetLogEvent(id));
+                if let Some(t) = held {
+                    self.command(Cmd::DayResume(t));
+                }
+            }
             Cmd::MeetLogEvent(id) => {
                 let now = epoch();
                 if let Some(m) = self.meetings.list.items.iter().find(|m| m.id == id) {

@@ -59,6 +59,8 @@ pub struct DayTasks {
     current: Option<String>,
     running: bool,
     locked: bool,
+    /// La tarea que se pausó al entrar a una reunión.
+    held: Option<String>,
     last: Option<f64>,
     saved: f64,
     path: PathBuf,
@@ -91,7 +93,7 @@ impl DayTasks {
             }),
             Err(_) => Saved::default(),
         };
-        Self { items: saved.tasks, current: saved.current, running: false, locked: false, last: None, saved: 0.0, path }
+        Self { items: saved.tasks, current: saved.current, running: false, locked: false, held: None, last: None, saved: 0.0, path }
     }
 
     fn save(&mut self, now: f64) {
@@ -187,8 +189,22 @@ impl DayTasks {
             t.done_at = None;
             self.current = Some(id.into());
             self.running = true;
+            self.held = None;
             self.save(now);
         }
+    }
+
+    /// Pausa por entrar a una reunión: recuerda con qué tarea se estaba.
+    pub fn hold(&mut self, now: f64) {
+        if self.running {
+            self.pause(now);
+            self.held = self.current.clone();
+        }
+    }
+
+    /// La tarea a la que volver tras la reunión; ninguna si entre tanto se tocó otra.
+    pub fn held(&self) -> Option<&Task> {
+        self.current().filter(|t| !self.running && Some(&t.id) == self.held.as_ref())
     }
 
     pub fn pause(&mut self, now: f64) {

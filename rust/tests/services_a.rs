@@ -631,6 +631,32 @@ mod tareas_del_dia {
     }
 
     #[test]
+    fn tras_la_reunion_se_vuelve_a_la_tarea_pausada() {
+        let p = dir("volver");
+        let mut d = DayTasks::load(&p);
+        d.hold(T0);
+        assert!(d.held().is_none(), "sin tarea no hay a qué volver");
+        d.start("Login", None, T0);
+        d.hold(T0 + 1.0);
+        assert!(!d.running() && d.held().unwrap().text == "Login");
+        let login = d.held().unwrap().id.clone();
+        // si entre tanto se siguió con ella, se pausó a mano, se empezó otra o se terminó, no se reanuda
+        d.resume(&login, T0 + 2.0);
+        d.pause(T0 + 3.0);
+        assert!(d.held().is_none());
+        d.resume(&login, T0 + 4.0);
+        d.hold(T0 + 5.0);
+        d.start("Otra", None, T0 + 6.0);
+        d.pause(T0 + 7.0);
+        assert!(d.held().is_none());
+        d.resume(&login, T0 + 8.0);
+        d.hold(T0 + 9.0);
+        d.finish(T0 + 10.0);
+        assert!(d.held().is_none());
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
     fn la_medianoche_reparte_el_tiempo() {
         use gtk::glib::DateTime;
         let p = dir("medianoche");

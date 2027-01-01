@@ -1448,6 +1448,10 @@ impl Islands {
                 drop(core);
                 self.runtime.borrow_mut().command(Cmd::MeetJoin(u));
             }
+            Action::LogMeeting(id) => {
+                drop(core);
+                self.runtime.borrow_mut().command(Cmd::MeetDone(id));
+            }
             Action::OpenDay => {
                 drop(core);
                 win.inner.open("day");

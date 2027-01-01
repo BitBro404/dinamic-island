@@ -403,3 +403,15 @@ fn la_reunion_entra_con_un_clic_o_abre_mi_dia() {
     assert!(n.app.as_deref().unwrap().starts_with("Reunión · ") && s.shown[1].app.as_deref().unwrap().starts_with("Evento · "));
     assert_eq!(s.shown[1].action, Action::OpenDay);
 }
+
+#[test]
+fn al_terminar_la_reunion_un_clic_registra_y_sigue() {
+    use isla_dinamica::services::meetings::Meeting;
+    let mut s = sink();
+    let m = Meeting { id: "a".into(), title: "Retro".into(), ..Default::default() };
+    EventRouter::new(&mut s).meeting_over(&m, 1800.0, Some("Login"));
+    EventRouter::new(&mut s).meeting_over(&m, 1800.0, None);
+    assert_eq!(s.shown[0].body.as_deref(), Some("clic para registrar 30 min y seguir con «Login»"));
+    assert_eq!(s.shown[1].body.as_deref(), Some("clic para registrar 30 min"));
+    assert_eq!((&s.shown[0].action, s.shown[0].cat), (&Action::LogMeeting("a".into()), Some("call")));
+}

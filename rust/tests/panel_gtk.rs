@@ -353,28 +353,44 @@ fn textos(w: &gtk::Widget, out: &mut Vec<String>) {
 fn mi_dia_tiene_sus_botones() {
     use isla_dinamica::pages::data::{DayInfo, DayRow};
     let mut c = ctx();
-    let t = |id: &str, text: &str, current: bool| DayRow { id: id.into(), text: text.into(), secs: 2700.0, current, ..Default::default() };
-    c.day = DayInfo { running: true, rows: vec![t("1", "Login", true), t("2", "Isla", false)], ..Default::default() };
-    let p = Panel::new();
+    let t = |id: &str, text: &str| DayRow { id: id.into(), text: text.into(), secs: 2700.0, ..Default::default() };
+    let url = "https://app.clickup.com/t/a";
+    let rows = vec![DayRow { current: true, ..t("1", "Login") }, DayRow { url: Some(url.into()), ..t("2", "Isla") }, DayRow { done: true, ..t("3", "Vieja") }];
+    c.day = DayInfo { running: true, rows, ..Default::default() };
+    let (p, sent) = pagina(&c, "day");
+    for x in ["AHORA", "en marcha · 45:00 hoy", "DESPUÉS", "45 min hoy", "HECHO"] {
+        assert!(dice(&p, x), "falta «{x}»: {:?}", a_la_vista(&p).0);
+    }
+    for x in ["Pausar", "Terminar", "Seguir con esta", "Isla", "Abrir", "Vieja", "Seguir"] {
+        pulsa(&p, x);
+    }
+    assert_eq!(*sent.borrow(), ["pausa", "terminar", "seguir 2", &format!("abrir {url}"), "seguir 3"]);
+    // borrar pide confirmación, cada fila la suya, y no sobrevive a cambiar de página
+    sent.borrow_mut().clear();
+    let papelera = |n: usize| {
+        let b = a_la_vista(&p).1;
+        b.iter().filter(|x| x.tooltip_text().is_some_and(|t| t == "Borrar (pide confirmación)")).nth(n).unwrap().clicked();
+    };
+    papelera(0);
+    assert!(p.waiting() && dice(&p, "Pulsa otra vez para borrar «Login»"));
+    p.render(&c);
+    assert!(dice(&p, "Pulsa otra vez para borrar «Login»"), "el refresco no quita la pregunta");
+    papelera(1);
+    assert!(dice(&p, "Pulsa otra vez para borrar «Isla»"));
+    p.go("home");
     p.go("day");
     p.render(&c);
-    let mut b = Vec::new();
-    botones(p.root.upcast_ref(), &mut b);
-    let tips: Vec<String> = b.iter().filter_map(|x| x.tooltip_text().map(|t| t.to_string())).collect();
-    for tip in ["Pausar", "Terminar", "Seguir con esta"] {
-        assert_eq!(tips.iter().filter(|x| *x == tip).count(), 1, "{tip}: {tips:?}");
-    }
-    let mut l = Vec::new();
-    textos(p.root.upcast_ref(), &mut l);
-    assert!(l.iter().any(|x| x == "en marcha · 45:00 hoy"), "{l:?}");
+    assert!(!a_la_vista(&p).0.iter().any(|x| x.starts_with("Pulsa otra vez")));
+    papelera(1);
+    assert!(sent.borrow().is_empty());
+    papelera(1);
+    assert_eq!(*sent.borrow(), ["borrar 2"]);
     // el segundero cambia el texto en su sitio: rehacer la fila perdería un clic a medias
+    let antes = a_la_vista(&p).1;
     c.day.rows[0].secs += 1.0;
     p.render(&c);
-    let (mut b2, mut l2) = (Vec::new(), Vec::new());
-    botones(p.root.upcast_ref(), &mut b2);
-    textos(p.root.upcast_ref(), &mut l2);
-    assert!(l2.iter().any(|x| x == "en marcha · 45:01 hoy"), "{l2:?}");
-    assert_eq!(b, b2);
+    assert!(dice(&p, "en marcha · 45:01 hoy"));
+    assert_eq!(antes, a_la_vista(&p).1);
 }
 
 fn visibles(w: &gtk::Widget, out: &mut Vec<String>) {
@@ -404,132 +420,181 @@ fn tu_pr_no_se_puede_revisar() {
     }
 }
 
-/// ClickUp dentro de «Mi día»: sin la función no aparece; con ella, sus tareas se pueden empezar y abrir.
+/// Lo que se ve y los botones visibles de la página abierta.
+fn a_la_vista(p: &Panel) -> (Vec<String>, Vec<gtk::Button>) {
+    fn botones_visibles(w: &gtk::Widget, out: &mut Vec<gtk::Button>) {
+        if !w.is_visible() {
+            return;
+        }
+        if let Some(b) = w.downcast_ref::<gtk::Button>() {
+            out.push(b.clone());
+        }
+        if let Some(c) = w.downcast_ref::<gtk::Container>() {
+            c.children().iter().for_each(|x| botones_visibles(x, out));
+        }
+    }
+    let (mut l, mut b) = (Vec::new(), Vec::new());
+    p.root.visible_child().iter().for_each(|w| {
+        visibles(w, &mut l);
+        botones_visibles(w, &mut b);
+    });
+    (l, b)
+}
+
+/// Pulsa el botón visible que dice `t`, lo lleva dentro o lo tiene de ayuda.
+fn pulsa(p: &Panel, t: &str) {
+    let b = a_la_vista(p).1;
+    let es = |x: &&gtk::Button| {
+        let mut l = Vec::new();
+        textos(x.upcast_ref(), &mut l);
+        l.iter().any(|x| x == t) || x.tooltip_text().is_some_and(|x| x == t)
+    };
+    b.iter().find(es).unwrap_or_else(|| panic!("no se ve el botón «{t}»: {:?}", a_la_vista(p).0)).clicked();
+    assert!(b.iter().all(|x| x.can_focus()), "todo se alcanza con el teclado");
+}
+
+/// Abre la página y apunta las órdenes que manda.
+fn pagina(c: &LiveCtx, page: &str) -> (Panel, Rc<std::cell::RefCell<Vec<String>>>) {
+    let p = Panel::new();
+    p.root.show_all(); // como hace la ventana
+    p.go(page);
+    p.render(c);
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        n.borrow_mut().push(match c {
+            Cmd::ClickupStart(id) => format!("empezar {id}"),
+            Cmd::ClickupSync => "sync clickup".into(),
+            Cmd::MeetingsSync => "sync".into(),
+            Cmd::MeetJoin(u) => format!("entrar {u}"),
+            Cmd::MeetLogEvent(id) => format!("registrar {id}"),
+            Cmd::MeetLog(t) => format!("reunión {t}"),
+            Cmd::MeetAdjust(id, m) => format!("{id} {m}"),
+            Cmd::DayStart(t) => format!("tarea {t}"),
+            Cmd::DayResume(id) => format!("seguir {id}"),
+            Cmd::DayToggle => "pausa".into(),
+            Cmd::DayDone => "terminar".into(),
+            Cmd::DayDel(id) => format!("borrar {id}"),
+            Cmd::OpenWeb(u) => format!("abrir {u}"),
+            Cmd::Go(x) => format!("ir {x}"),
+            _ => "otra".into(),
+        })
+    });
+    (p, sent)
+}
+
+fn dice(p: &Panel, t: &str) -> bool {
+    a_la_vista(p).0.iter().any(|x| x == t)
+}
+
+/// ClickUp: una línea en «Mi día» que abre su página, donde se empiezan y se abren las tareas.
 fn clickup_en_mi_dia() {
     use isla_dinamica::pages::data::{ClickRow, ClickupInfo};
     let mut c = ctx();
-    let p = Panel::new();
-    p.root.show_all(); // como hace la ventana
-    p.go("day");
-    p.render(&c);
-    let ver = |p: &Panel| {
-        let (mut b, mut l) = (Vec::new(), Vec::new());
-        p.root.visible_child().iter().for_each(|w| {
-            botones(w, &mut b);
-            visibles(w, &mut l);
-        });
-        (b, l)
-    };
-    assert!(!ver(&p).1.iter().any(|x| x == "CLICKUP"));
-    let row = ClickRow { id: "abc1".into(), name: "Portada".into(), sub: "en curso · Web · vence hoy".into(), accent: Some("orange"), url: Some("https://app.clickup.com/t/abc1".into()) };
+    let (p, sent) = pagina(&c, "day");
+    assert!(!dice(&p, "Elegir de ClickUp"));
+    let url = "https://app.clickup.com/t/abc1";
+    let row = ClickRow { id: "abc1".into(), name: "Portada".into(), sub: "en curso · Web · vence hoy".into(), accent: Some("orange"), url: Some(url.into()) };
     c.day.clickup = Some(ClickupInfo { rows: vec![row], note: "hace 3 min".into(), ..Default::default() });
     p.render(&c);
-    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let n = sent.clone();
-    p.on_cmd(move |c| {
-        n.borrow_mut().push(match c {
-            Cmd::ClickupStart(id) => id,
-            Cmd::ClickupSync => "sync".into(),
-            _ => "otra".into(),
-        })
-    });
-    let (b, l) = ver(&p);
-    for t in ["CLICKUP", "hace 3 min", "Portada", "en curso · Web · vence hoy"] {
-        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    assert!(dice(&p, "1 tarea") && !dice(&p, "Portada"));
+    pulsa(&p, "Elegir de ClickUp");
+    assert_eq!(*sent.borrow(), ["ir clickup"]);
+    let (p, sent) = pagina(&c, "clickup");
+    for t in ["hace 3 min", "Portada", "en curso · Web · vence hoy"] {
+        assert!(dice(&p, t), "falta «{t}»: {:?}", a_la_vista(&p).0);
     }
-    let clic = |tip: &str| b.iter().find(|x| x.tooltip_text().is_some_and(|t| t == tip)).unwrap_or_else(|| panic!("{tip}")).clicked();
-    clic("Empezar");
-    clic("Sincronizar ClickUp");
-    assert_eq!(*sent.borrow(), ["abc1", "sync"]);
+    for t in ["Empezar", "Sincronizar ClickUp", "Portada", "Volver"] {
+        pulsa(&p, t);
+    }
+    assert_eq!(*sent.borrow(), ["empezar abc1", "sync clickup", &format!("abrir {url}"), "ir day"]);
+    // el fallo se ve en las dos páginas
+    c.day.clickup = Some(ClickupInfo { error: Some("Claude no respondió a tiempo".into()), ..Default::default() });
+    p.render(&c);
+    assert!(dice(&p, "Claude no respondió a tiempo"));
+    assert!(dice(&pagina(&c, "day").0, "no se pudo leer"));
 }
 
-/// Reuniones dentro de «Mi día»: «Entrar» solo sale si hay enlace.
+/// Eventos: los que faltan van en «Después» y los terminados en «Hecho», con su botón.
 fn reuniones_en_mi_dia() {
     use isla_dinamica::pages::data::{MeetRow, MeetingsInfo};
     let mut c = ctx();
-    let p = Panel::new();
-    p.root.show_all();
-    p.go("day");
-    p.render(&c);
-    let ver = |p: &Panel| {
-        let (mut b, mut l) = (Vec::new(), Vec::new());
-        p.root.visible_child().iter().for_each(|w| {
-            botones(w, &mut b);
-            visibles(w, &mut l);
-        });
-        (b, l)
-    };
-    assert!(!ver(&p).1.iter().any(|x| x == "CALENDARIO"));
+    let (p, sent) = pagina(&c, "day");
+    assert!(dice(&p, "Aún no tienes nada hoy"));
+    for t in ["AHORA", "DESPUÉS", "HECHO"] {
+        assert!(!dice(&p, t), "{t} está vacío");
+    }
     let meet = "https://meet.google.com/abc-defg-hij";
     let con = MeetRow { title: "Daily".into(), sub: "09:00 – 09:15 · en 5 min".into(), accent: Some("orange"), url: Some(meet.into()), log: None };
-    let sin = MeetRow { title: "Presencial".into(), log: Some("ev2".into()), ..Default::default() };
+    let sin = MeetRow { title: "Presencial".into(), ..Default::default() };
     c.day.meetings = Some(MeetingsInfo { rows: vec![con, sin], note: "hace 3 min".into(), ..Default::default() });
     p.render(&c);
-    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let n = sent.clone();
-    p.on_cmd(move |c| {
-        n.borrow_mut().push(match c {
-            Cmd::MeetJoin(u) => u,
-            Cmd::MeetLogEvent(id) => id,
-            Cmd::MeetingsSync => "sync".into(),
-            _ => "otra".into(),
-        })
-    });
-    let (b, l) = ver(&p);
-    for t in ["CALENDARIO", "hace 3 min", "Daily", "09:00 – 09:15 · en 5 min", "Presencial"] {
-        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    for t in ["DESPUÉS", "hace 3 min", "Daily", "09:00 – 09:15 · en 5 min", "Presencial"] {
+        assert!(dice(&p, t), "falta «{t}»: {:?}", a_la_vista(&p).0);
     }
-    assert_eq!(l.iter().filter(|x| *x == "Entrar").count(), 1, "{l:?}");
-    for x in &b {
-        let text = x.child().and_then(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
-        if matches!(text.as_deref(), Some("Entrar" | "Registrar")) || x.tooltip_text().is_some_and(|t| t == "Sincronizar calendario") {
-            x.clicked();
-        }
-    }
-    let mut got = sent.borrow().clone();
-    got.sort();
-    assert_eq!(got, ["ev2", meet, "sync"]);
-    c.day.meetings = Some(MeetingsInfo { error: Some("Conecta Google Calendar".into()), empty: "No te quedan eventos hoy", ..Default::default() });
+    assert!(!dice(&p, "HECHO") && !dice(&p, "Aún no tienes nada hoy"));
+    assert_eq!(a_la_vista(&p).0.iter().filter(|x| *x == "Entrar").count(), 1);
+    pulsa(&p, "Entrar");
+    pulsa(&p, "Sincronizar calendario");
+    let over = MeetRow { title: "Cliente".into(), log: Some("ev2".into()), ..Default::default() };
+    c.day.meetings = Some(MeetingsInfo { rows: vec![over], error: Some("Conecta Google Calendar".into()), empty: "No te quedan eventos hoy", ..Default::default() });
     p.render(&c);
-    let l = ver(&p).1;
-    assert!(["Conecta Google Calendar", "No te quedan eventos hoy"].iter().all(|t| l.iter().any(|x| x == t)), "{l:?}");
+    for t in ["HECHO", "Cliente", "Conecta Google Calendar", "No te quedan eventos hoy"] {
+        assert!(dice(&p, t), "falta «{t}»: {:?}", a_la_vista(&p).0);
+    }
+    pulsa(&p, "Registrar");
+    assert_eq!(*sent.borrow(), [&format!("entrar {meet}"), "sync", "registrar ev2"]);
 }
 
-/// Horas del día: el total, lo registrado y sus botones.
+/// Horas del día: el total, su desglose y corregir lo registrado.
 fn horas_en_mi_dia() {
     use isla_dinamica::pages::data::{DayInfo, LoggedRow};
     let mut c = ctx();
-    let p = Panel::new();
-    p.root.show_all();
-    p.go("day");
+    let (p, sent) = pagina(&c, "day");
+    assert!(!a_la_vista(&p).0.iter().any(|x| x.ends_with(" hoy") && x.contains("min")), "sin horas no hay total");
+    let fila = |id: &str, text: &str, secs: f64| LoggedRow { id: id.into(), text: text.into(), secs };
+    c.day = DayInfo { logged: vec![fila("7", "Daily", 900.0), fila("8", "Diseño", 1800.0)], total: (14_400.0, 2700.0), ..Default::default() };
     p.render(&c);
-    let ver = |p: &Panel| {
-        let mut l = Vec::new();
-        p.root.visible_child().iter().for_each(|w| visibles(w, &mut l));
-        l
-    };
-    assert!(!ver(&p).iter().any(|x| x.starts_with("Hoy ")), "sin horas no hay total");
-    c.day = DayInfo { logged: vec![LoggedRow { id: "7".into(), text: "Daily".into(), secs: 900.0 }], total: (14_400.0, 900.0), ..Default::default() };
+    assert!(dice(&p, "4 h 45 min hoy") && !dice(&p, "tareas 4 h · reuniones 45 min"));
+    pulsa(&p, "4 h 45 min hoy");
+    assert!(dice(&p, "tareas 4 h · reuniones 45 min"));
+    // las acciones salen al pulsar la fila, y solo las de una
+    assert!(!dice(&p, "+ 5 min"));
+    pulsa(&p, "Daily");
+    pulsa(&p, "− 5 min");
+    pulsa(&p, "+ 5 min");
+    // el cambio rehace la lista y la fila sigue abierta
+    c.day.logged[0].secs = 1200.0;
     p.render(&c);
-    let l = ver(&p);
-    for t in ["Hoy 4 h 15 min · tareas 4 h · reuniones 15 min", "REUNIONES DE HOY", "Daily", "15 min"] {
-        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    assert!(dice(&p, "+ 5 min"));
+    pulsa(&p, "Diseño");
+    assert_eq!(a_la_vista(&p).0.iter().filter(|x| *x == "+ 5 min").count(), 1);
+    pulsa(&p, "+ 5 min");
+    pulsa(&p, "Diseño");
+    assert!(!dice(&p, "+ 5 min"), "otro clic la cierra");
+    pulsa(&p, "Borrar (pide confirmación)");
+    pulsa(&p, "Borrar (pide confirmación)");
+    assert_eq!(*sent.borrow(), ["7 -5", "7 5", "8 5", "borrar 7"]);
+}
+
+/// Un solo campo: con duración es una reunión; sin ella, una tarea, y lo dice antes de Intro.
+fn un_campo_para_todo() {
+    let (p, sent) = pagina(&ctx(), "day");
+    fn campo(w: &gtk::Widget) -> Option<gtk::Entry> {
+        w.downcast_ref::<gtk::Entry>().cloned().or_else(|| w.downcast_ref::<gtk::Container>()?.children().iter().find_map(campo))
     }
-    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let n = sent.clone();
-    p.on_cmd(move |c| {
-        n.borrow_mut().push(match c {
-            Cmd::MeetAdjust(id, m) => format!("{id} {m}"),
-            Cmd::DayDel(id) => format!("borrar {id}"),
-            _ => "otra".into(),
-        })
-    });
-    let mut b = Vec::new();
-    botones(p.root.upcast_ref(), &mut b);
-    for tip in ["5 min menos", "5 min más", "Borrar reunión"] {
-        b.iter().find(|x| x.tooltip_text().is_some_and(|t| t == tip)).unwrap_or_else(|| panic!("{tip}")).clicked();
-    }
-    assert_eq!(*sent.borrow(), ["7 -5", "7 5", "borrar 7"]);
+    let e = campo(&p.root.visible_child().unwrap()).unwrap();
+    e.set_text("Diseño 45 min");
+    assert!(dice(&p, "Intro registra una reunión de 45 min"));
+    e.emit_activate();
+    assert_eq!(e.text(), "");
+    e.set_text("Arreglar login");
+    assert!(dice(&p, "Intro empieza la tarea"));
+    e.emit_activate();
+    e.set_text("  ");
+    e.emit_activate();
+    assert!(!dice(&p, "Intro empieza la tarea") && dice(&p, "Con duración, «Diseño 45 min», registra una reunión"));
+    assert_eq!(*sent.borrow(), ["reunión Diseño 45 min", "tarea Arreglar login"]);
 }
 
 /// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.
@@ -774,6 +839,7 @@ fn main() {
         ("clickup_en_mi_dia", clickup_en_mi_dia),
         ("reuniones_en_mi_dia", reuniones_en_mi_dia),
         ("horas_en_mi_dia", horas_en_mi_dia),
+        ("un_campo_para_todo", un_campo_para_todo),
         ("tu_pr_no_se_puede_revisar", tu_pr_no_se_puede_revisar),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),

@@ -156,6 +156,21 @@ impl Meetings {
     }
 }
 
+/// Las videollamadas que acaban de terminar y aún no se han dicho.
+pub fn ended(items: &[Meeting], now: f64, told: &mut Vec<(String, i64)>) -> Vec<Meeting> {
+    told.retain(|(_, end)| now - (*end as f64) < 86_400.0);
+    let over = |m: &&Meeting| m.url.is_some() && !m.all_day && (0.0..AFTER).contains(&(now - m.end as f64));
+    let mut out = Vec::new();
+    for m in items.iter().filter(over) {
+        let key = (m.id.clone(), m.end);
+        if !told.contains(&key) {
+            told.push(key);
+            out.push(m.clone());
+        }
+    }
+    out
+}
+
 /// «en 12 min», «empieza ahora», «empezó hace 2 min».
 pub fn when(start: i64, now: f64) -> String {
     let left = start as f64 - now;

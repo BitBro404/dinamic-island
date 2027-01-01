@@ -344,6 +344,30 @@ pub struct DayInfo {
     pub meetings: Option<MeetingsInfo>,
 }
 
+/// Una fila de «Mi día».
+#[derive(Debug, Clone, PartialEq)]
+pub enum DayItem {
+    Task(DayRow),
+    Event(MeetRow),
+    Logged(LoggedRow),
+    /// Cuántas hay para elegir y si falló la lectura.
+    Clickup(usize, bool),
+}
+
+impl DayInfo {
+    /// [ahora, después, hecho].
+    pub fn groups(&self) -> [Vec<DayItem>; 3] {
+        let tasks = |f: fn(&&DayRow) -> bool| self.rows.iter().filter(f).cloned().map(DayItem::Task);
+        let events = |over: bool| self.meetings.iter().flat_map(|m| &m.rows).filter(move |m| m.log.is_some() == over).cloned().map(DayItem::Event);
+        let clickup = self.clickup.iter().map(|k| DayItem::Clickup(k.rows.len(), k.error.is_some()));
+        [
+            tasks(|t| t.current).collect(),
+            events(false).chain(tasks(|t| !t.current && !t.done)).chain(clickup).collect(),
+            events(true).chain(self.logged.iter().cloned().map(DayItem::Logged)).chain(tasks(|t| !t.current && t.done)).collect(),
+        ]
+    }
+}
+
 /// Una tarea de ClickUp que aún no está en tu día.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClickRow {

@@ -145,3 +145,14 @@ fn la_burbuja_cuenta_y_se_puede_apagar() {
     let a = &activities(&core, now, None)[0];
     assert_eq!((a.label.as_deref(), a.page.as_str(), a.tip.as_str(), a.progress), (Some("Evento"), "day", "Daily · en 8 min", Some(0.5)));
 }
+
+#[test]
+fn al_terminar_una_videollamada_se_dice_una_vez() {
+    let call = Meeting { url: Some("https://meet.google.com/a".into()), ..meeting("a", T0) };
+    let items = [call.clone(), meeting("sin enlace", T0), Meeting { all_day: true, ..call }];
+    let (end, mut told) = (T0 as f64 + 1800.0, Vec::new());
+    assert!(ended(&items, end - 1.0, &mut told).is_empty());
+    assert_eq!(ended(&items, end, &mut told).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    assert!(ended(&items, end + 1.0, &mut told).is_empty());
+    assert!(ended(&items, end + 300.0, &mut Vec::new()).is_empty(), "tarde ya no viene a cuento");
+}

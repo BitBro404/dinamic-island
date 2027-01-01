@@ -80,6 +80,8 @@ pub enum Cmd {
     MeetLog(String),
     /// Registra un evento del calendario que ya terminó.
     MeetLogEvent(String),
+    /// Lo registra y sigue con la tarea que se pausó al entrar.
+    MeetDone(String),
     /// Suma o quita minutos a una reunión registrada.
     MeetAdjust(String, i32),
     /// Copia el resumen de hoy.
