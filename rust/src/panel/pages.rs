@@ -27,9 +27,9 @@ const ORANGE: (f64, f64, f64) = (1.0, 0.62, 0.04);
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 31] = [
+const READY: [&str; 32] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "day_tasks", "clickup", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "day_tasks", "clickup", "meetings", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1730,6 +1730,52 @@ impl View for RemindersView {
     }
 }
 
+/// Sección de «Mi día» que se lee de otro servicio: título, cuándo se leyó, botón, error y lista.
+struct Synced<T> {
+    area: gtk::Box,
+    note: Label,
+    error: Label,
+    list: List<(Vec<T>, &'static str)>,
+}
+
+impl<T: Clone + PartialEq + 'static> Synced<T> {
+    fn new(title: &str, tip: &str, cmd: &OnCmd, sync: Cmd) -> Self {
+        let area = vbox(2);
+        area.set_margin_top(8);
+        let head = gtk::Box::new(Orientation::Horizontal, 8);
+        head.pack_start(&label(title, Some("section")), true, true, 0);
+        head.pack_end(&icon_button("view-refresh-symbolic", tip, cmd, sync), false, false, 0);
+        let note = plain("", "dim small");
+        head.pack_end(&note, false, false, 0);
+        area.pack_start(&head, false, false, 0);
+        let error = plain("", "orange small");
+        error.set_line_wrap(true);
+        error.set_xalign(0.0);
+        area.pack_start(&error, false, false, 0);
+        let list = List::new(2);
+        area.pack_start(&list.area, false, false, 0);
+        // la función y el error mandan, no el `show_all` del panel
+        for w in [area.upcast_ref::<Widget>(), error.upcast_ref()] {
+            w.show_all();
+            w.set_no_show_all(true);
+            w.hide();
+        }
+        Self { area, note, error, list }
+    }
+
+    fn fill(&self, rows: &[T], note: &str, error: Option<&str>, none: &'static str, make: impl Fn(&T) -> Widget) {
+        self.note.set_text(note);
+        self.error.set_text(error.unwrap_or_default());
+        self.error.set_visible(error.is_some());
+        self.list.fill((rows.to_vec(), none), |(rows, none), add| {
+            rows.iter().for_each(|t| add(&make(t)));
+            if rows.is_empty() && !none.is_empty() {
+                add(&empty(none));
+            }
+        });
+    }
+}
+
 /// «Mi día»: la tarea actual, las demás de hoy y el resumen para copiar.
 struct DayView {
     frame: Frame,
@@ -1737,10 +1783,8 @@ struct DayView {
     entry: gtk::Entry,
     list: List<DayInfo>,
     subs: RefCell<Vec<Label>>,
-    click: gtk::Box,
-    click_note: Label,
-    click_error: Label,
-    click_list: List<(Vec<ClickRow>, &'static str)>,
+    meet: Synced<MeetRow>,
+    click: Synced<ClickRow>,
 }
 
 impl DayView {
@@ -1760,31 +1804,14 @@ impl DayView {
         });
         frame.add(&entry);
         let list = List::new(2);
-        let click = vbox(2);
-        click.set_margin_top(8);
-        let head = gtk::Box::new(Orientation::Horizontal, 8);
-        head.pack_start(&label("CLICKUP", Some("section")), true, true, 0);
-        head.pack_end(&icon_button("view-refresh-symbolic", "Sincronizar ClickUp", cmd, Cmd::ClickupSync), false, false, 0);
-        let click_note = plain("", "dim small");
-        head.pack_end(&click_note, false, false, 0);
-        click.pack_start(&head, false, false, 0);
-        let click_error = plain("", "orange small");
-        click_error.set_line_wrap(true);
-        click_error.set_xalign(0.0);
-        click.pack_start(&click_error, false, false, 0);
-        let click_list = List::new(2);
-        click.pack_start(&click_list.area, false, false, 0);
-        // la función y el error mandan, no el `show_all` del panel
-        for w in [click.upcast_ref::<Widget>(), click_error.upcast_ref()] {
-            w.show_all();
-            w.set_no_show_all(true);
-            w.hide();
-        }
+        let meet = Synced::new("REUNIONES", "Sincronizar reuniones", cmd, Cmd::MeetingsSync);
+        let click = Synced::new("CLICKUP", "Sincronizar ClickUp", cmd, Cmd::ClickupSync);
         let body = vbox(0);
         body.pack_start(&list.area, false, false, 0);
-        body.pack_start(&click, false, false, 0);
+        body.pack_start(&meet.area, false, false, 0);
+        body.pack_start(&click.area, false, false, 0);
         frame.add(&scroller(&body, 400));
-        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), click, click_note, click_error, click_list }
+        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), meet, click }
     }
 }
 
@@ -1808,7 +1835,7 @@ impl View for DayView {
         // el tiempo cambia cada segundo: se actualiza en su sitio y la lista solo se rehace si cambia lo demás
         let mut still = c.day.clone();
         still.rows.iter_mut().for_each(|t| t.secs = 0.0);
-        still.clickup = None; // tiene su propia lista
+        (still.clickup, still.meetings) = (None, None); // tienen su propia lista
         let subs = &self.subs;
         self.list.fill(still, |d, add| {
             subs.borrow_mut().clear();
@@ -1849,20 +1876,20 @@ impl View for DayView {
                 l.set_text(&sub);
             }
         }
-        self.click.set_visible(c.day.clickup.is_some());
-        let Some(k) = &c.day.clickup else { return };
-        self.click_note.set_text(&k.note);
-        self.click_error.set_text(k.error.as_deref().unwrap_or_default());
-        self.click_error.set_visible(k.error.is_some());
-        self.click_list.fill((k.rows.clone(), k.empty), |(rows, none), add| {
-            for t in rows {
+        self.meet.area.set_visible(c.day.meetings.is_some());
+        if let Some(k) = &c.day.meetings {
+            self.meet.fill(&k.rows, &k.note, k.error.as_deref(), k.empty, |m| {
+                let go = m.url.as_ref().map(|u| cmd_button("chip", "Entrar", &self.cmd, Cmd::OpenWeb(u.clone())));
+                row("x-office-calendar-symbolic", &m.title, &m.sub, m.accent, None, go.as_ref().map(|b| b.upcast_ref())).upcast()
+            });
+        }
+        self.click.area.set_visible(c.day.clickup.is_some());
+        if let Some(k) = &c.day.clickup {
+            self.click.fill(&k.rows, &k.note, k.error.as_deref(), k.empty, |t| {
                 let go = icon_button("media-playback-start-symbolic", "Empezar", &self.cmd, Cmd::ClickupStart(t.id.clone()));
-                add(row("view-list-symbolic", &t.name, &t.sub, t.accent, self.open(&t.url), Some(go.upcast_ref())).upcast_ref());
-            }
-            if rows.is_empty() && !none.is_empty() {
-                add(&empty(none));
-            }
-        });
+                row("view-list-symbolic", &t.name, &t.sub, t.accent, self.open(&t.url), Some(go.upcast_ref())).upcast()
+            });
+        }
     }
 }
 

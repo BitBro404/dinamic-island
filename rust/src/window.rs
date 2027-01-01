@@ -1444,6 +1444,10 @@ impl Islands {
             }
             a @ Action::SnoozeReminder { .. } => a.apply(&mut *core),
             Action::None => {}
+            Action::OpenDay => {
+                drop(core);
+                win.inner.open("day");
+            }
             _ => {
                 drop(core);
                 win.inner.open("home");

@@ -239,6 +239,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "Tus tareas abiertas de ClickUp, leídas por Claude cada 5 min. Gasta algo de tu cuota de Claude",
     },
     Feature {
+        key: "meetings",
+        title: "Reuniones en Mi día",
+        desc: "Tu próxima reunión de Google Calendar con cuenta atrás y botón para entrar. Claude lo lee cada 30 min y gasta algo de tu cuota",
+    },
+    Feature {
         key: "fx",
         title: "Dólar (TRM)",
         desc: "TRM del día, su variación y un conversor USD ⇄ COP",

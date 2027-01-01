@@ -337,6 +337,7 @@ pub struct DayInfo {
     pub rows: Vec<DayRow>,
     /// `None` con la función apagada.
     pub clickup: Option<ClickupInfo>,
+    pub meetings: Option<MeetingsInfo>,
 }
 
 /// Una tarea de ClickUp que aún no está en tu día.
@@ -356,6 +357,25 @@ pub struct ClickupInfo {
     pub note: String,
     pub error: Option<String>,
     /// Lo que se dice si no hay filas.
+    pub empty: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeetRow {
+    pub title: String,
+    pub sub: String,
+    pub accent: Option<&'static str>,
+    /// Para entrar.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeetingsInfo {
+    pub rows: Vec<MeetRow>,
+    /// La que está por empezar: cuándo (epoch) y título.
+    pub near: Option<(i64, String)>,
+    pub note: String,
+    pub error: Option<String>,
     pub empty: &'static str,
 }
 

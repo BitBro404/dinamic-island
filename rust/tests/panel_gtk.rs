@@ -443,6 +443,57 @@ fn clickup_en_mi_dia() {
     assert_eq!(*sent.borrow(), ["abc1", "sync"]);
 }
 
+/// Reuniones dentro de «Mi día»: «Entrar» solo sale si hay enlace.
+fn reuniones_en_mi_dia() {
+    use isla_dinamica::pages::data::{MeetRow, MeetingsInfo};
+    let mut c = ctx();
+    let p = Panel::new();
+    p.root.show_all();
+    p.go("day");
+    p.render(&c);
+    let ver = |p: &Panel| {
+        let (mut b, mut l) = (Vec::new(), Vec::new());
+        p.root.visible_child().iter().for_each(|w| {
+            botones(w, &mut b);
+            visibles(w, &mut l);
+        });
+        (b, l)
+    };
+    assert!(!ver(&p).1.iter().any(|x| x == "REUNIONES"));
+    let meet = "https://meet.google.com/abc-defg-hij";
+    let con = MeetRow { title: "Daily".into(), sub: "09:00 – 09:15 · en 5 min".into(), accent: Some("orange"), url: Some(meet.into()) };
+    let sin = MeetRow { title: "Presencial".into(), ..Default::default() };
+    c.day.meetings = Some(MeetingsInfo { rows: vec![con, sin], note: "hace 3 min".into(), ..Default::default() });
+    p.render(&c);
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        n.borrow_mut().push(match c {
+            Cmd::OpenWeb(u) => u,
+            Cmd::MeetingsSync => "sync".into(),
+            _ => "otra".into(),
+        })
+    });
+    let (b, l) = ver(&p);
+    for t in ["REUNIONES", "hace 3 min", "Daily", "09:00 – 09:15 · en 5 min", "Presencial"] {
+        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    }
+    assert_eq!(l.iter().filter(|x| *x == "Entrar").count(), 1, "{l:?}");
+    for x in &b {
+        let text = x.child().and_then(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
+        if text.as_deref() == Some("Entrar") || x.tooltip_text().is_some_and(|t| t == "Sincronizar reuniones") {
+            x.clicked();
+        }
+    }
+    let mut got = sent.borrow().clone();
+    got.sort();
+    assert_eq!(got, [meet, "sync"]);
+    c.day.meetings = Some(MeetingsInfo { error: Some("Conecta Google Calendar".into()), empty: "No te quedan reuniones hoy", ..Default::default() });
+    p.render(&c);
+    let l = ver(&p).1;
+    assert!(["Conecta Google Calendar", "No te quedan reuniones hoy"].iter().all(|t| l.iter().any(|x| x == t)), "{l:?}");
+}
+
 /// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.
 fn agentes_se_entienden() {
     use isla_dinamica::services::agents::{AgentsData, Limit, Usage};
@@ -683,6 +734,7 @@ fn main() {
         ("mi_dia_tiene_sus_botones", mi_dia_tiene_sus_botones),
         ("agentes_se_entienden", agentes_se_entienden),
         ("clickup_en_mi_dia", clickup_en_mi_dia),
+        ("reuniones_en_mi_dia", reuniones_en_mi_dia),
         ("tu_pr_no_se_puede_revisar", tu_pr_no_se_puede_revisar),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),

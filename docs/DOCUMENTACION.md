@@ -131,6 +131,7 @@ en *Más → Funciones*, activa por defecto (apagada: solo 3 burbujas).
 | **Recordatorios** | Más → Recordar | Escribes en español «qué y cuándo»: *«llamar a Ana en 20 min»*, *«daily a las 9:30»*, *«mañana a las 8 pagar luz»*. Se ven en la píldora 5 min antes y avisan a la hora |
 | **Mi día** (solo Rust) | Inicio → DEV → Mi día | La tarea en la que trabajas, con pausar, seguir y terminar, y su tiempo de hoy en una burbuja (verde en marcha, naranja en pausa). *Copiar resumen* junta tareas, commits hechos hoy en este equipo y PR. No ve commits de otros equipos ni de repos no vigilados |
 | **ClickUp en Mi día** (solo Rust, apagada de fábrica) | Inicio → DEV → Mi día, sección CLICKUP | Tus tareas abiertas de ClickUp, leídas por Claude Code cada 5 min. Empezar una la enlaza a tu día. No escribe nada en ClickUp y gasta cuota de Claude |
+| **Reuniones en Mi día** (solo Rust, apagada de fábrica) | Burbuja, tarjeta e Inicio → DEV → Mi día, sección REUNIONES | Tus reuniones de Google Calendar. La burbuja cuenta desde 15 min antes hasta 5 después, y 2 min antes sale una tarjeta, también con «No molestar»: un clic entra a Meet, Teams o Zoom. Claude Code lee el calendario principal cada 30 min, así que una reunión creada hace poco puede faltar hasta pulsar *Sincronizar*. No salen las de todo el día, canceladas o rechazadas. Solo lee y gasta cuota de Claude. Requiere autorizar Google Calendar en claude.ai → Ajustes → Conectores |
 | **Monitor del sistema** | Más → Sistema | CPU, RAM y temperatura con gráfica, y los procesos que más consumen. Avisa si un proceso usa más del 90 % de un núcleo durante 45 s, si falta memoria o si el equipo se calienta. Lee `/proc` y `/sys` |
 | **Descargas** | Más → Descargas | Vigila la carpeta Descargas: archivos `.crdownload` (Chrome) y `.part` (Firefox). Muestra el progreso y la velocidad en la píldora y avisa al terminar |
 | **Más** | Botón ⋯ | Herramientas extra y los interruptores de cada función |
@@ -354,7 +355,7 @@ Todo lo que cambias desde la isla se guarda en `~/.config/isla-dinamica/config.j
 no es válida, se usa el valor por defecto. La plantilla facial va aparte, en
 `~/.config/isla-dinamica/identity/gallery.json` (solo vectores, nunca imágenes). Las tareas de «Mi día» van en
 `~/.config/isla-dinamica/tasks.json`; las terminadas se borran a los 30 días. La última lista de ClickUp queda en
-`~/.config/isla-dinamica/clickup.json`.
+`~/.config/isla-dinamica/clickup.json` y la de reuniones, sin invitados ni descripciones, en `meetings.json`.
 
 | Clave | Por defecto | Para qué |
 |---|---|---|

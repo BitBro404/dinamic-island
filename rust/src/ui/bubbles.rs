@@ -159,6 +159,14 @@ pub fn activities(c: &CoreState, wall: f64, timer_left: Option<f64>) -> Vec<Acti
         let tip = format!("{} · {}{state}", t.text, fmt_secs(t.secs));
         acts.push(act("day", "Tarea", "document-edit-symbolic", accent, "day", tip));
     }
+    let near = s.tools.day.meetings.as_ref().and_then(|m| m.near.as_ref());
+    if let Some((start, title)) = near.filter(|_| c.is_feature("day_tasks") && c.is_feature("meetings")) {
+        use crate::services::meetings::{when, BEFORE};
+        let tip = format!("{title} · {}", when(*start, wall));
+        let mut a = act("meeting", "Reunión", "x-office-calendar-symbolic", "orange", "day", tip);
+        a.progress = Some((1.0 - (*start as f64 - wall) / BEFORE).clamp(0.0, 1.0));
+        acts.push(a);
+    }
     for it in s.dev.ci.iter().filter(|i| i.state == "PENDING" && c.is_feature("ci")) {
         let name = it.slug.rsplit('/').next().unwrap_or(&it.slug);
         let tip = format!("{name} · {} · {} de {}", it.branch, it.done, it.total);

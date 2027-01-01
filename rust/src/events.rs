@@ -3,6 +3,7 @@
 //! Cada servicio avisa con `deploy("start", …)`, `battery("low", …)`… y aquí se decide texto, icono,
 //! color, sonido y acción. Los efectos los aplica `EventSink`, que en T6 será el `Core`.
 
+use crate::services::meetings::{when, Meeting};
 use gtk::gio::{prelude::FileExt, File};
 use crate::fmt::{bat_icon, cop, fecha_actual, fmt_size, hm, safe_to_open};
 use std::collections::BTreeSet;
@@ -80,6 +81,8 @@ pub enum Action {
     },
     OpenDrive(String),
     StartPomo,
+    /// Abre «Mi día» en la isla.
+    OpenDay,
     /// Abre la app que envió un aviso (solo si su `desktop-entry` coincide con su nombre).
     LaunchApp {
         desktop: String,
@@ -90,7 +93,7 @@ pub enum Action {
 impl Action {
     pub fn apply<S: EventSink + ?Sized>(&self, sink: &mut S) {
         match self {
-            Self::None => {}
+            Self::None | Self::OpenDay => {} // la página la abre la ventana
             Self::OpenUri(url) => sink.open_uri(url),
             Self::OpenWeb(url) => sink.open_web(url),
             Self::OpenGithub(url) => sink.open_github(url.as_deref()),
@@ -382,6 +385,17 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
             minutes: 10,
         };
         self.show(20.0, n);
+    }
+
+    /// Tarjeta de la próxima reunión: el clic entra a ella.
+    pub fn meeting(&mut self, m: &Meeting, now: f64) {
+        let app = format!("Reunión · {}", hm(m.start as f64, self.sink.clock24()));
+        let hint = if m.url.is_some() { "clic para entrar" } else { "clic para ver Mi día" };
+        let body = format!("{} · {hint}", when(m.start, now));
+        let mut n = Notice::card("x-office-calendar-symbolic", &app, &m.title, &body);
+        n.action = m.url.clone().map_or(Action::OpenDay, Action::OpenWeb);
+        n.cat = Some("call"); // también con la isla escondida
+        self.show(30.0, n);
     }
 
     pub fn fx_day(&mut self) {
