@@ -29,6 +29,7 @@ use crate::platform::clipboard as pclip;
 use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
 use crate::services::audio_out;
+use crate::services::notifyd;
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
 use crate::services::clickup::{self, Feed};
@@ -524,6 +525,9 @@ impl Runtime {
         me.borrow_mut().long_active(on);
         me.borrow_mut().presence_start();
         Self::notify_start(me);
+        if let Some(bus) = me.borrow().bus.clone() {
+            glib::MainContext::default().spawn_local(notifyd::start(bus, notifyd::GRACE));
+        }
         me.borrow_mut().check_agents();
         me.borrow_mut().refresh_agents(false);
 
@@ -4394,8 +4398,7 @@ impl Runtime {
         let mut core = self.core.borrow_mut();
         core.notify(n); // clasifica Teams y Outlook
         let n = core.notifications()[0].clone();
-        let dnd = core.services.quick.dnd == Some(true);
-        if !dnd || n.urgent {
+        if !core.quiet() || n.urgent {
             let mut card = Notice::card(&n.icon, &n.app, &n.summary, &n.body);
             card.cat = crate::ui::tab::notif_cat(&n.app, &n.desktop, &n.summary, &n.body, n.ms.as_deref(), n.urgent);
             card.action = n.action.clone();

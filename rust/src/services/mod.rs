@@ -26,6 +26,7 @@ pub mod shots;
 pub mod audio_out;
 pub mod audiowatch;
 pub mod media;
+pub mod notifyd;
 pub mod quick;
 pub mod devclip;
 pub mod downloads;

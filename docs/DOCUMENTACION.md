@@ -191,14 +191,21 @@ Para apagar el audio en vivo: *Más → Funciones → Audio en vivo*.
 
 La isla monitoriza el bus `org.freedesktop.Notifications` (funciona con cualquier servidor que lo
 implemente) y, cuando está disponible, prefiere el adaptador nativo: Budgie, GNOME, KDE, XFCE, mako,
-SwayNC o dunst. No molestar se lee y se cambia con gsettings, `xfconf-query` o el comando del daemon.
+SwayNC o dunst. No molestar se lee y se cambia con gsettings, `xfconf-query` o el comando del daemon; en
+Plasma, con el mismo ajuste que su botón (`plasmanotifyrc`).
+
+**Si nadie atiende los avisos**, lo hace la isla. Pasa en Plasma cuando el panel no tiene la bandeja del sistema ni el
+complemento «Notificaciones»: las apps se quedan esperando una respuesta. La isla toma el servicio 30 segundos después
+de arrancar, para que el escritorio vaya primero, y lo cede a otro servidor que pida sustituirla. Plasma no lo pide: si
+le añades «Notificaciones» con la isla abierta, cierra la sesión y vuelve a entrar.
 El centro de avisos usa el panel del escritorio o la extensión; si no hay ningún método, el botón se
 oculta (no se muestra un botón que no hace nada).
 
 | Función | Dónde | Qué hace |
 |---|---|---|
 | **Avisos** | Píldora, Inicio → Avisos | Cada notificación aparece como tarjeta en la píldora. El historial guarda hasta 60, con un contador de no leídas |
-| **No molestar** | Casilla del inicio | Silencia las tarjetas, salvo las urgentes |
+| **No molestar** | Casilla del inicio | Silencia las tarjetas, salvo las urgentes. Si atiende la isla, se recuerda al reiniciar |
+| **No molestar automático** | Más → funciones (`dnd_auto`, apagada de fábrica) | Lo mismo durante el enfoque del Pomodoro y las llamadas, sin tocar la casilla |
 | **Teams y correo** | Inicio → botón *Teams y correo* | Separa las notificaciones de Microsoft Teams y de Outlook web en dos secciones, con un contador de no leídos. Clic en un mensaje: abre Teams u Outlook |
 
 **Requisitos para Teams y correo:**

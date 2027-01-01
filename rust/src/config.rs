@@ -9,7 +9,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 /// Funciones que vienen apagadas hasta que el usuario las enciende.
-pub const FEATURE_DEFAULTS: &[(&str, bool)] = &[("presence", false), ("tab_hide", false), ("long_cmd", false), ("clickup", false)];
+pub const FEATURE_DEFAULTS: &[(&str, bool)] = &[("presence", false), ("dnd_auto", false), ("tab_hide", false), ("long_cmd", false), ("clickup", false)];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Dock {

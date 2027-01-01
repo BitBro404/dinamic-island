@@ -309,6 +309,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "Añade una línea a ~/.bashrc (al apagarla la quita). Avisa al terminar órdenes de más de 30 s, en terminales nuevas",
     },
     Feature {
+        key: "dnd_auto",
+        title: "No molestar automático",
+        desc: "Calla las tarjetas de avisos durante el enfoque del Pomodoro y las llamadas. Las urgentes salen siempre",
+    },
+    Feature {
         key: "bub_more",
         title: "Burbuja de tareas",
         desc: "Si hay más actividades de las que caben, muestra una burbuja «+N» que abre la lista de tareas en curso",

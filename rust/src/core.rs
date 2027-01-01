@@ -6,6 +6,7 @@
 use crate::pages::data::{DownloadsInfo, Drive, NetInfo, SysInfo, ToolsInfo, WifiInfo};
 use crate::services::audiowatch::Meter;
 use crate::services::media::MediaNow;
+use crate::services::notifyd;
 use crate::services::quick::Quick;
 use crate::ui::skins::Rgb;
 use gtk::gdk_pixbuf::Pixbuf;
@@ -406,6 +407,14 @@ impl CoreState {
             self.clock24 = on;
         }
         self.changed("features");
+    }
+
+    /// ¿Se callan las tarjetas? «No molestar», o el automático durante el enfoque del Pomodoro o una llamada.
+    pub fn quiet(&self) -> bool {
+        let s = &self.services;
+        let focus = self.pomo.1 && s.pomo.as_ref().is_some_and(|p| p.work);
+        let own = notifyd::serving() && notifyd::dnd();
+        own || s.quick.dnd == Some(true) || (self.is_feature("dnd_auto") && (focus || s.audio.call.is_some()))
     }
 
     pub fn is_feature(&self, name: &str) -> bool {

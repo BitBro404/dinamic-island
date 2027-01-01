@@ -155,10 +155,11 @@ fn registro_de_16_paginas_y_29_features() {
             "devclip",
             "ci",
             "long_cmd",
+            "dnd_auto",
             "bub_more",
         ]
     );
-    assert_eq!(FEATURES.len(), 32);
+    assert_eq!(FEATURES.len(), 33);
     assert_eq!(FEATURES[1].title, "Hora en formato 24 h");
     assert_eq!(
         FEATURES[1].desc,
