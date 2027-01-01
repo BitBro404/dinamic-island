@@ -7,12 +7,13 @@ use crate::pages::Page;
 use crate::panel::pages::{self, act_button, View};
 use crate::panel::Cmd;
 use crate::services::quick::Quick;
+use crate::services::audio_out::Output;
 use crate::services::backlight;
 use crate::ui::bars::Bar;
 use crate::ui::draw::{Spectrum, WeatherIcon};
 use crate::ui::pill_view::{media_buttons, set_play_icon, MediaCallback};
 use crate::ui::skins::Rgb;
-use crate::ui::widgets::{button, icon_image, label, set_accent, Art, Tile};
+use crate::ui::widgets::{button, icon_image, label, set_accent, set_class, Art, Tile};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
@@ -32,7 +33,22 @@ struct Player {
     pos: Label,
     len: Label,
     bar: Bar,
+    /// Posición y duración, para saltar con el teclado.
+    at: Rc<Cell<(f64, f64)>>,
+    players: gtk::FlowBox,
+    /// Botones puestos ahora: bus y nombre de cada uno.
+    listed: RefCell<Vec<(String, String)>>,
 }
+
+/// Salidas de audio: el botón junto al volumen y la lista que despliega.
+struct Sinks {
+    toggle: gtk::Button,
+    list: gtk::Box,
+    shown: RefCell<Vec<Output>>,
+}
+
+/// Segundos que mueve cada flecha del teclado.
+const SEEK_STEP: f64 = 5.0;
 
 /// Casillas en el orden en que se ven: clave, icono y nombre.
 const TILES: [(&str, &str, &str); 9] = [
@@ -71,6 +87,8 @@ pub struct HomeView {
     vol_text: Label,
     /// La barra se mueve por programa: no reenviar el valor.
     vol_lock: Rc<Cell<bool>>,
+    sinks: Sinks,
+    cmd: OnCmd,
     /// Fila, barra y texto del brillo; oculta si la pantalla no lo tiene.
     bright: (gtk::Box, Scale, Label),
     grid: Grid,
@@ -151,7 +169,25 @@ impl HomeView {
         vol.pack_start(&mute, false, false, 0);
         vol.pack_start(&scale, true, true, 0);
         vol.pack_start(&vol_text, false, false, 0);
+        let sinks = Sinks {
+            toggle: button("ctrl", None, Some("Elegir la salida de audio")),
+            list: gtk::Box::new(Orientation::Vertical, 4),
+            shown: RefCell::default(),
+        };
+        sinks.toggle.add(&icon_image("pan-down-symbolic", 0));
+        sinks.toggle.show_all();
+        for w in [sinks.toggle.upcast_ref::<gtk::Widget>(), sinks.list.upcast_ref()] {
+            w.set_no_show_all(true);
+            w.hide();
+        }
+        let (cb, list) = (cmd.clone(), sinks.list.clone());
+        sinks.toggle.connect_clicked(move |_| {
+            list.set_visible(!list.get_visible());
+            (cb.borrow())(Cmd::Measure);
+        });
+        vol.pack_start(&sinks.toggle, false, false, 0);
         root.pack_start(&vol, false, false, 0);
+        root.pack_start(&sinks.list, false, false, 0);
 
         let bright = gtk::Box::new(Orientation::Horizontal, 8);
         let bright_icon = icon_image("display-brightness-symbolic", 0);
@@ -292,6 +328,8 @@ impl HomeView {
             scale,
             vol_text,
             vol_lock,
+            sinks,
+            cmd: cmd.clone(),
             bright: (bright, bright_scale, bright_text),
             grid,
             tiles,
@@ -318,12 +356,45 @@ impl HomeView {
         let prog = gtk::Box::new(Orientation::Horizontal, 8);
         let (pos, len) = (plain("0:00", "time-small"), plain("0:00", "time-small"));
         let bar = Bar::new(true);
+        let at = Rc::new(Cell::new((0.0, 0.0)));
+        let (cb, time, lb) = (cmd.clone(), at.clone(), pos.clone());
+        bar.on_seek(move |f, done| {
+            let to = f * time.get().1;
+            lb.set_text(&fmt_secs(to));
+            if done {
+                (cb.borrow())(Cmd::Seek(to));
+            }
+        });
+        let (cb, time) = (cmd.clone(), at.clone());
+        bar.area().connect_key_press_event(move |_, e| {
+            let by = match e.keyval() {
+                gtk::gdk::keys::constants::Left => -SEEK_STEP,
+                gtk::gdk::keys::constants::Right => SEEK_STEP,
+                _ => return gtk::glib::Propagation::Proceed,
+            };
+            let (now, len) = time.get();
+            let to = (now + by).clamp(0.0, len);
+            time.set((to, len)); // varias pulsaciones seguidas se suman
+            (cb.borrow())(Cmd::Seek(to));
+            gtk::glib::Propagation::Stop
+        });
+        if let Some(a) = bar.area().accessible() {
+            a.set_role(gtk::atk::Role::Slider);
+            a.set_name("Posición en la canción");
+        }
+        let players = gtk::FlowBox::new();
+        players.set_selection_mode(gtk::SelectionMode::None);
+        players.set_max_children_per_line(4);
+        players.set_column_spacing(6);
+        players.set_row_spacing(6);
+        players.set_no_show_all(true);
         prog.pack_start(&pos, false, false, 0);
         prog.pack_start(bar.area(), true, true, 0);
         prog.pack_start(&len, false, false, 0);
         let spec = button("spec", None, Some("Clic para pausar o reanudar"));
         spec.add(&spectrum.area);
         spec.connect_clicked(move |_| (media.borrow())("PlayPause"));
+        area.pack_start(&players, false, false, 0);
         area.pack_start(&row, false, false, 0);
         area.pack_start(&prog, false, false, 0);
         area.pack_start(&spec, false, false, 0);
@@ -339,6 +410,9 @@ impl HomeView {
             pos,
             len,
             bar,
+            at,
+            players,
+            listed: RefCell::default(),
         }
     }
 
@@ -411,8 +485,13 @@ impl HomeView {
             p.artist
                 .set_text(if m.artist.is_empty() { &m.album } else { &m.artist });
             set_play_icon(&p.play, c.playing);
-            p.pos.set_text(&fmt_secs(m.position));
             let known = m.length > 0.0;
+            p.bar.set_seekable(known && m.can_seek);
+            p.at.set((m.position, m.length));
+            let time = fmt_secs(m.position);
+            if !p.bar.dragging() {
+                p.pos.set_text(&time);
+            }
             p.len.set_text(&if known {
                 fmt_secs(m.length)
             } else {
@@ -420,7 +499,12 @@ impl HomeView {
             });
             p.bar.set_value(Some(if known { m.position / m.length } else { 0.0 }));
             p.bar.set_moving(c.playing);
+            if let Some(a) = p.bar.area().accessible() {
+                a.set_description(&format!("{time} de {}", p.len.text()));
+            }
+            self.render_players(&c.players, &m.player);
         }
+        self.render_sinks(&c.sinks);
 
         if !self.scale.has_grab() {
             self.vol_lock.set(true);
@@ -435,6 +519,62 @@ impl HomeView {
         };
         self.vol_icon
             .set_from_icon_name(Some(icon), gtk::IconSize::Menu);
+    }
+
+    fn render_players(&self, all: &[(String, String)], now: &str) {
+        let p = &self.player;
+        if *p.listed.borrow() != all {
+            p.players.foreach(|w| p.players.remove(w));
+            for (bus, name) in all {
+                let b = button("chip", None, Some(&format!("Controlar {name}")));
+                let lb = label(name, None);
+                lb.set_xalign(0.5);
+                lb.set_max_width_chars(14);
+                b.add(&lb);
+                let (cb, bus) = (self.cmd.clone(), bus.clone());
+                b.connect_clicked(move |_| (cb.borrow())(Cmd::Player(bus.clone())));
+                let cell = gtk::FlowBoxChild::new();
+                cell.set_can_focus(false); // el foco es del botón
+                cell.add(&b);
+                cell.show_all();
+                p.players.add(&cell);
+            }
+            *p.listed.borrow_mut() = all.to_vec();
+        }
+        p.players.set_visible(all.len() > 1);
+        for (cell, (bus, _)) in p.players.children().iter().zip(all) {
+            if let Some(b) = cell.downcast_ref::<gtk::FlowBoxChild>().and_then(|c| c.child()) {
+                set_class(&b, "on", bus == now);
+            }
+        }
+    }
+
+    fn render_sinks(&self, all: &[Output]) {
+        let s = &self.sinks;
+        if *s.shown.borrow() == all {
+            return;
+        }
+        s.list.foreach(|w| s.list.remove(w));
+        for o in all {
+            let b = button("row", None, None);
+            let line = gtk::Box::new(Orientation::Horizontal, 8);
+            line.pack_start(&icon_image(o.icon, 16), false, false, 0);
+            line.pack_start(&label(&o.name, None), true, true, 0);
+            if o.active {
+                line.pack_end(&icon_image("object-select-symbolic", 16), false, false, 0);
+                b.set_tooltip_text(Some("Salida en uso"));
+            }
+            b.add(&line);
+            b.show_all();
+            let (cb, o) = (self.cmd.clone(), o.clone());
+            b.connect_clicked(move |_| (cb.borrow())(Cmd::Output(o.clone())));
+            s.list.add(&b);
+        }
+        s.toggle.set_visible(all.len() > 1);
+        if all.len() < 2 {
+            s.list.hide();
+        }
+        *s.shown.borrow_mut() = all.to_vec();
     }
 
     /// Carátula y su color en el reproductor.

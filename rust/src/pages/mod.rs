@@ -239,6 +239,11 @@ pub static FEATURES: &[Feature] = &[
         desc: "Tus tareas abiertas de ClickUp, leídas por Claude cada 5 min. Gasta algo de tu cuota de Claude",
     },
     Feature {
+        key: "meetings",
+        title: "Calendario en Mi día",
+        desc: "Tus eventos de Google Calendar con cuenta atrás y botón para entrar a las reuniones. Claude lo lee cada 30 min y gasta algo de tu cuota",
+    },
+    Feature {
         key: "fx",
         title: "Dólar (TRM)",
         desc: "TRM del día, su variación y un conversor USD ⇄ COP",
@@ -307,6 +312,11 @@ pub static FEATURES: &[Feature] = &[
         key: "long_cmd",
         title: "Comando largo",
         desc: "Añade una línea a ~/.bashrc (al apagarla la quita). Avisa al terminar órdenes de más de 30 s, en terminales nuevas",
+    },
+    Feature {
+        key: "dnd_auto",
+        title: "No molestar automático",
+        desc: "Calla las tarjetas de avisos durante el enfoque del Pomodoro y las llamadas. Las urgentes salen siempre",
     },
     Feature {
         key: "bub_more",

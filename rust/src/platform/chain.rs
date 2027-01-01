@@ -75,6 +75,10 @@ impl Tools {
     pub fn real() -> Self {
         static SERVER: OnceLock<String> = OnceLock::new();
         Self::new(which_real, bus_has_name, has_schema_real, move || {
+            // preguntarse a sí misma desde el hilo principal la bloquearía
+            if crate::services::notifyd::serving() {
+                return "isla-dinamica".into();
+            }
             SERVER.get_or_init(notif_server_real).clone()
         })
     }

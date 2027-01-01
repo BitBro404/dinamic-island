@@ -14,6 +14,9 @@ pub struct Media {
     pub album: String,
     pub position: f64,
     pub length: f64,
+    /// Nombre en el bus: el botón marcado en la lista de reproductores.
+    pub player: String,
+    pub can_seek: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,6 +337,35 @@ pub struct DayInfo {
     pub rows: Vec<DayRow>,
     /// `None` con la función apagada.
     pub clickup: Option<ClickupInfo>,
+    /// Reuniones registradas hoy.
+    pub logged: Vec<LoggedRow>,
+    /// Segundos de hoy: (tareas, reuniones).
+    pub total: (f64, f64),
+    pub meetings: Option<MeetingsInfo>,
+}
+
+/// Una fila de «Mi día».
+#[derive(Debug, Clone, PartialEq)]
+pub enum DayItem {
+    Task(DayRow),
+    Event(MeetRow),
+    Logged(LoggedRow),
+    /// Cuántas hay para elegir y si falló la lectura.
+    Clickup(usize, bool),
+}
+
+impl DayInfo {
+    /// [ahora, después, hecho].
+    pub fn groups(&self) -> [Vec<DayItem>; 3] {
+        let tasks = |f: fn(&&DayRow) -> bool| self.rows.iter().filter(f).cloned().map(DayItem::Task);
+        let events = |over: bool| self.meetings.iter().flat_map(|m| &m.rows).filter(move |m| m.log.is_some() == over).cloned().map(DayItem::Event);
+        let clickup = self.clickup.iter().map(|k| DayItem::Clickup(k.rows.len(), k.error.is_some()));
+        [
+            tasks(|t| t.current).collect(),
+            events(false).chain(tasks(|t| !t.current && !t.done)).chain(clickup).collect(),
+            events(true).chain(self.logged.iter().cloned().map(DayItem::Logged)).chain(tasks(|t| !t.current && t.done)).collect(),
+        ]
+    }
 }
 
 /// Una tarea de ClickUp que aún no está en tu día.
@@ -353,6 +385,34 @@ pub struct ClickupInfo {
     pub note: String,
     pub error: Option<String>,
     /// Lo que se dice si no hay filas.
+    pub empty: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoggedRow {
+    pub id: String,
+    pub text: String,
+    pub secs: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeetRow {
+    pub title: String,
+    pub sub: String,
+    pub accent: Option<&'static str>,
+    /// Para entrar.
+    pub url: Option<String>,
+    /// Ya terminó: el evento que se puede registrar.
+    pub log: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeetingsInfo {
+    pub rows: Vec<MeetRow>,
+    /// El que está por empezar.
+    pub near: Option<crate::services::meetings::Meeting>,
+    pub note: String,
+    pub error: Option<String>,
     pub empty: &'static str,
 }
 
@@ -376,6 +436,8 @@ pub struct LiveCtx {
     pub clock24: bool,
     pub media: Option<Media>,
     pub playing: bool,
+    pub players: Vec<(String, String)>,
+    pub sinks: Vec<crate::services::audio_out::Output>,
     pub timer_left: Option<f64>,
     pub battery: Battery,
     pub volume: Volume,

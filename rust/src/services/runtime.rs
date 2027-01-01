@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::core::{ArtState, AudioSnapshot, CoreState, PomoSnapshot, PrivacySnapshot, WeatherNow};
 use crate::events::{EventRouter, EventSink, Notice, Soon};
 use crate::fmt::fecha_actual;
-use crate::pages::data::{BtDevice, ClickRow, ClickupInfo, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
+use crate::pages::data::{BtDevice, ClickRow, ClickupInfo, LoggedRow, MeetRow, MeetingsInfo, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
 use crate::services::weather;
 use crate::services::agents;
 use crate::services::longcmd;
@@ -28,9 +28,12 @@ use crate::platform::chain::{pick, Tools};
 use crate::platform::clipboard as pclip;
 use crate::platform::desktop::Desktop;
 use crate::platform::{lock, session_actions};
+use crate::services::audio_out;
+use crate::services::notifyd;
 use crate::services::audiowatch;
 use crate::services::clipboard::History;
-use crate::services::clickup::{self, Feed};
+use crate::services::claude_read::{self, Source};
+use crate::services::{clickup, meetings};
 use crate::services::daytasks::{self, DayTasks};
 use crate::services::exec;
 use crate::services::{downloads, drives, memrelief, network, sysmon};
@@ -289,7 +292,12 @@ pub struct Runtime {
     pomo: Pomodoro,
     reminders: Store,
     day: DayTasks,
-    clickup: Feed,
+    clickup: clickup::Feed,
+    meetings: meetings::Feed,
+    /// Reuniones ya anunciadas.
+    told: Vec<(String, i64)>,
+    /// Y las que ya se dijo que terminaron.
+    told_over: Vec<(String, i64)>,
     /// Recordatorios que ya sonaron en la última hora (texto, cuándo).
     fired: Vec<(String, f64)>,
     history: History,
@@ -319,6 +327,9 @@ pub struct Runtime {
     bright_next: Option<f64>,
     bus: Option<gio::DBusConnection>,
     last_player: Option<String>,
+    /// Reproductor elegido a mano; se olvida al cerrarse.
+    chosen_player: Option<String>,
+    players: media::Players,
     media_busy: bool,
     art_loading: Option<String>,
     quick_at: Option<Instant>,
@@ -366,7 +377,10 @@ impl Runtime {
             pomo,
             reminders: Store::load(config_dir),
             day: DayTasks::load(config_dir),
-            clickup: Feed::load(config_dir),
+            clickup: clickup::Feed::load(config_dir),
+            meetings: meetings::Feed::load(config_dir),
+            told: Vec::new(),
+            told_over: Vec::new(),
             fired: Vec::new(),
             history: History::new(),
             net_prev: None,
@@ -399,6 +413,8 @@ impl Runtime {
             bright_next: None,
             bus: gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok(),
             last_player: None,
+            chosen_player: None,
+            players: Default::default(),
             media_busy: false,
             art_loading: None,
             quick_at: None,
@@ -501,6 +517,7 @@ impl Runtime {
             (300_000, Self::scan_disks),
             (60_000, Self::check_hosts),
             (15_000, |rt: &mut Self| rt.refresh_clickup(false)),
+            (15_000, |rt: &mut Self| rt.refresh_meetings(false)),
         ] {
             let weak = Rc::downgrade(me);
             let mut p = Poller::glib(move || {
@@ -518,6 +535,12 @@ impl Runtime {
         me.borrow_mut().long_active(on);
         me.borrow_mut().presence_start();
         Self::notify_start(me);
+        if let Some(bus) = me.borrow().bus.clone() {
+            glib::MainContext::default().spawn_local(async move {
+                let wait = notifyd::grace(notifyd::plasma_age(&bus).await);
+                notifyd::start(bus, wait).await;
+            });
+        }
         me.borrow_mut().check_agents();
         me.borrow_mut().refresh_agents(false);
 
@@ -715,6 +738,18 @@ impl Runtime {
         self.publish_pomo();
         if self.core.borrow().is_feature("day_tasks") {
             self.day.tick(epoch());
+            if self.core.borrow().is_feature("meetings") {
+                let now = epoch();
+                for m in self.meetings.list.due(now, &mut self.told) {
+                    EventRouter::new(&mut *self.core.borrow_mut()).meeting(&m, now);
+                }
+                for m in meetings::ended(&self.meetings.list.items, now, &mut self.told_over) {
+                    if !self.day.logged(&m.id) {
+                        let resume = self.day.held().map(|t| t.text.as_str());
+                        EventRouter::new(&mut *self.core.borrow_mut()).meeting_over(&m, m.secs_today(now), resume);
+                    }
+                }
+            }
         }
         self.publish_tools();
         self.publish_audio();
@@ -1252,6 +1287,10 @@ impl Runtime {
                 self.refresh_clickup(on);
                 self.publish_tools();
             }
+            "meetings" => {
+                self.refresh_meetings(on);
+                self.publish_tools();
+            }
             "downloads" => self.scan_downloads(),
             "netmon" => {
                 self.first_status = true; // lo que cambió mientras estaba apagada no es noticia
@@ -1322,6 +1361,7 @@ impl Runtime {
                 call: live.call.clone(),
                 call_since: live.call_since,
                 audible: live.audible(),
+                sinks: live.sinks.clone(),
             }
         };
         if !core.meter.live().ready {
@@ -1350,21 +1390,41 @@ impl Runtime {
             return;
         };
         self.media_busy = true;
-        let (weak, last) = (self.weak(), self.last_player.clone());
+        let weak = self.weak();
         glib::MainContext::default().spawn_local(async move {
-            let now = media::poll(&bus, last).await;
+            let players = media::poll(&bus).await.unwrap_or_default();
             if let Some(rt) = weak.upgrade() {
-                rt.borrow_mut().publish_media(now);
+                let mut rt = rt.borrow_mut();
+                rt.media_busy = false;
+                rt.players = players;
+                rt.publish_media();
             }
         });
     }
 
-    fn publish_media(&mut self, now: Option<MediaNow>) {
-        self.media_busy = false;
+    /// Manda una orden al reproductor que se ve y lo vuelve a leer enseguida.
+    fn media_call(&self, order: impl FnOnce(&MediaNow) -> Option<(&'static str, Option<glib::Variant>)>) {
+        let core = self.core.borrow();
+        let (Some(bus), Some(m)) = (&self.bus, &core.services.media) else { return };
+        let Some((method, args)) = order(m) else { return };
+        media::command(bus, &m.name, method, args.as_ref());
+        let weak = self.weak();
+        glib::timeout_add_local_once(Duration::from_millis(180), move || {
+            if let Some(rt) = weak.upgrade() {
+                rt.borrow_mut().poll_media();
+            }
+        });
+    }
+
+    fn publish_media(&mut self) {
+        let p = &self.players;
+        self.chosen_player.take_if(|c| !p.open.contains(c));
+        let now = media::pick(p.found.clone(), self.chosen_player.as_deref(), self.last_player.as_deref());
         self.last_player = now.as_ref().map(|m| m.name.clone());
         let mut core = self.core.borrow_mut();
-        if core.services.media != now {
+        if core.services.media != now || core.services.players != p.labels {
             core.services.media = now;
+            core.services.players = p.labels.clone();
             core.changed("media");
         }
         drop(core);
@@ -1453,18 +1513,21 @@ impl Runtime {
     /// Atiende un botón del panel o del vistazo de la música.
     pub fn command(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Media(method) => {
-                let name = self.core.borrow().services.media.as_ref().map(|m| m.name.clone());
-                if let (Some(bus), Some(name)) = (&self.bus, name) {
-                    media::command(bus, &name, method);
-                    let weak = self.weak();
-                    glib::timeout_add_local_once(Duration::from_millis(180), move || {
-                        if let Some(rt) = weak.upgrade() {
-                            rt.borrow_mut().poll_media();
-                        }
-                    });
+            Cmd::Media(method) => self.media_call(|_| Some((method, None))),
+            Cmd::Seek(to) => {
+                self.media_call(|m| media::seek_call(m, to).map(|(method, args)| (method, Some(args))));
+                let mut core = self.core.borrow_mut();
+                if let Some(m) = core.services.media.as_mut().filter(|m| m.can_seek) {
+                    m.position = to;
+                    core.changed("media");
                 }
             }
+            Cmd::Player(name) => {
+                self.chosen_player = Some(name);
+                self.publish_media();
+            }
+            Cmd::Output(out) => self.try_bg("No se pudo cambiar la salida de audio", move || audio_out::set(&out)),
+            Cmd::Measure => self.core.borrow_mut().changed("panel"),
             Cmd::Volume(v) => {
                 self.core.borrow_mut().services.audio.volume = v;
                 // arrastrar la barra manda decenas de valores: solo se aplica el último de cada 40 ms
@@ -1591,6 +1654,37 @@ impl Runtime {
                 }
             }
             Cmd::ClickupSync => self.refresh_clickup(true),
+            Cmd::MeetingsSync => self.refresh_meetings(true),
+            Cmd::MeetJoin(url) => {
+                // si no, ese rato contaría como tarea y como reunión
+                self.day.hold(epoch());
+                self.core.borrow_mut().open_web(&url);
+                self.publish_tools();
+            }
+            Cmd::MeetLog(text) => {
+                if let Some((name, secs)) = daytasks::parse_meeting(&text) {
+                    self.day.log_meeting(None, &name, secs, epoch());
+                    self.publish_tools();
+                }
+            }
+            Cmd::MeetDone(id) => {
+                let held = self.day.held().map(|t| t.id.clone());
+                self.command(Cmd::MeetLogEvent(id));
+                if let Some(t) = held {
+                    self.command(Cmd::DayResume(t));
+                }
+            }
+            Cmd::MeetLogEvent(id) => {
+                let now = epoch();
+                if let Some(m) = self.meetings.list.items.iter().find(|m| m.id == id) {
+                    self.day.log_meeting(Some(&id), &m.title, m.secs_today(now), now);
+                    self.publish_tools();
+                }
+            }
+            Cmd::MeetAdjust(id, mins) => {
+                self.day.adjust(&id, f64::from(mins) * 60.0, epoch());
+                self.publish_tools();
+            }
             Cmd::DayCopy => self.copy_day(),
             Cmd::Copy(text) => {
                 gio::spawn_blocking(move || copy_text(&text));
@@ -1922,9 +2016,11 @@ impl Runtime {
             current: Some(&t.id) == current,
             url: t.url.clone(),
         };
-        let tasks = self.day.today(now);
+        let (meets, tasks): (Vec<_>, Vec<_>) = self.day.today(now).into_iter().partition(|t| t.is_meeting());
+        let logged = meets.iter().rev().map(|t| LoggedRow { id: t.id.clone(), text: t.text.clone(), secs: t.secs_on(&today) }).collect();
         let clickup = self.core.borrow().is_feature("clickup").then(|| self.clickup_info(&tasks, now));
-        DayInfo { running: self.day.running(), rows: tasks.into_iter().map(row).collect(), clickup }
+        let meetings = self.core.borrow().is_feature("meetings").then(|| self.meetings_info(now));
+        DayInfo { running: self.day.running(), rows: tasks.into_iter().map(row).collect(), clickup, meetings, logged, total: self.day.totals(now) }
     }
 
     /// (proyecto, rama) en los que trabajas ahora.
@@ -1955,29 +2051,37 @@ impl Runtime {
             (_, true) => "No tienes tareas abiertas en ClickUp",
             _ => "Todas están ya en tu día",
         };
-        ClickupInfo { rows: rows.collect(), note, error: f.error.as_ref().map(clickup::Error::text), empty }
+        ClickupInfo { rows: rows.collect(), note, error: f.error.as_ref().map(|e| e.text("ClickUp")), empty }
+    }
+
+    fn refresh_clickup(&mut self, force: bool) {
+        self.refresh_feed("clickup", force, |rt| &mut rt.clickup);
+    }
+
+    fn refresh_meetings(&mut self, force: bool) {
+        self.refresh_feed("meetings", force, |rt| &mut rt.meetings);
     }
 
     /// Pide la lista en otro hilo. `force` (el botón) no espera al turno, pero nunca lanza dos a la vez.
-    fn refresh_clickup(&mut self, force: bool) {
-        let on = { let c = self.core.borrow(); c.is_feature("day_tasks") && c.is_feature("clickup") };
-        if !on || self.day.locked() || self.clickup.busy || !(force || self.clickup.due(epoch())) {
+    fn refresh_feed<T: Source>(&mut self, feature: &'static str, force: bool, feed: fn(&mut Self) -> &mut claude_read::Feed<T>) {
+        let on = { let c = self.core.borrow(); c.is_feature("day_tasks") && c.is_feature(feature) };
+        if !on || self.day.locked() || feed(self).busy || !(force || feed(self).due(epoch())) {
             return;
         }
-        let Some(bin) = clickup::find(glib::find_program_in_path("claude"), &glib::home_dir()) else {
-            self.clickup.done(Err(clickup::Error::Failed("No encuentro Claude Code en este equipo".into())), epoch());
+        let Some(bin) = claude_read::find(glib::find_program_in_path("claude"), &glib::home_dir()) else {
+            feed(self).done(Err(claude_read::Error::Failed("No encuentro Claude Code en este equipo".into())), epoch());
             return self.publish_tools();
         };
-        self.clickup.busy = true;
+        feed(self).busy = true;
         self.publish_tools();
-        let (mut exclude, weak) = (self.clickup.exclude.clone(), self.weak());
+        let (mut exclude, weak) = (feed(self).exclude.clone(), self.weak());
         glib::MainContext::default().spawn_local(async move {
             let got = gio::spawn_blocking(move || {
                 // carpeta propia y vacía: Claude no lee instrucciones de ningún proyecto
-                let cwd = glib::user_cache_dir().join("isla-dinamica/clickup");
+                let cwd = glib::user_cache_dir().join("isla-dinamica").join(feature);
                 let r = std::fs::create_dir_all(&cwd)
-                    .map_err(|e| clickup::Error::Failed(format!("No se pudo preparar la consulta: {e}")))
-                    .and_then(|()| clickup::fetch(&bin, &cwd, &mut exclude, Duration::from_secs(90)));
+                    .map_err(|e| claude_read::Error::Failed(format!("No se pudo preparar la consulta: {e}")))
+                    .and_then(|()| claude_read::fetch::<T>(&bin, &cwd, &mut exclude, Duration::from_secs(90)));
                 (r, exclude)
             })
             .await;
@@ -1985,14 +2089,34 @@ impl Runtime {
             let mut rt = rt.borrow_mut();
             let r = match got {
                 Ok((r, exclude)) => {
-                    rt.clickup.exclude = exclude;
+                    feed(&mut rt).exclude = exclude;
                     r
                 }
-                Err(_) => Err(clickup::Error::Failed("La consulta se interrumpió".into())),
+                Err(_) => Err(claude_read::Error::Failed("La consulta se interrumpió".into())),
             };
-            rt.clickup.done(r, epoch());
+            feed(&mut rt).done(r, epoch());
             rt.publish_tools();
         });
+    }
+
+    fn meetings_info(&self, now: f64) -> MeetingsInfo {
+        let f = &self.meetings;
+        let h24 = self.core.borrow().clock24();
+        let row = |m: &meetings::Meeting| {
+            let over = !m.all_day && m.end as f64 <= now;
+            let near = !m.all_day && !over && m.start as f64 - now <= meetings::BEFORE;
+            let hours = format!("{} – {}", crate::fmt::hm(m.start as f64, h24), crate::fmt::hm(m.end as f64, h24));
+            let sub = if m.all_day { "Todo el día".into() } else if over { format!("{hours} · terminó") } else if near { format!("{hours} · {}", meetings::when(m.start, now)) } else { hours };
+            MeetRow { title: m.title.clone(), sub, accent: near.then_some("orange"), url: m.url.clone().filter(|_| !over), log: over.then(|| m.id.clone()) }
+        };
+        let rows = f.list.today(now).filter(|m| !self.day.logged(&m.id)).map(row);
+        MeetingsInfo {
+            rows: rows.collect(),
+            near: f.list.near(now).cloned(),
+            note: if f.busy { "Sincronizando…".into() } else { f.at.map(|at| agents::ago_text(at, now)).unwrap_or_default() },
+            error: f.error.as_ref().map(|e| e.text("Google Calendar")),
+            empty: if f.at.is_some() { "No te quedan eventos hoy" } else { "" },
+        }
     }
 
     /// Copia el resumen de hoy: los commits se leen en un hilo y las PR son las ya cargadas.
@@ -4364,8 +4488,7 @@ impl Runtime {
         let mut core = self.core.borrow_mut();
         core.notify(n); // clasifica Teams y Outlook
         let n = core.notifications()[0].clone();
-        let dnd = core.services.quick.dnd == Some(true);
-        if !dnd || n.urgent {
+        if !core.quiet() || n.urgent {
             let mut card = Notice::card(&n.icon, &n.app, &n.summary, &n.body);
             card.cat = crate::ui::tab::notif_cat(&n.app, &n.desktop, &n.summary, &n.body, n.ms.as_deref(), n.urgent);
             card.action = n.action.clone();

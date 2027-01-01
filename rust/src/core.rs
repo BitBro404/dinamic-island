@@ -6,6 +6,7 @@
 use crate::pages::data::{DownloadsInfo, Drive, NetInfo, SysInfo, ToolsInfo, WifiInfo};
 use crate::services::audiowatch::Meter;
 use crate::services::media::MediaNow;
+use crate::services::notifyd;
 use crate::services::quick::Quick;
 use crate::ui::skins::Rgb;
 use gtk::gdk_pixbuf::Pixbuf;
@@ -87,6 +88,8 @@ pub struct AudioSnapshot {
     pub call_since: Option<Instant>,
     /// Suena algo de verdad ahora mismo.
     pub audible: bool,
+    /// Salidas a las que se puede mandar el sonido.
+    pub sinks: Vec<crate::services::audio_out::Output>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -119,6 +122,8 @@ pub struct ServiceSnapshot {
     pub reminder: Option<(f64, String)>,
     pub weather: Option<WeatherNow>,
     pub media: Option<MediaNow>,
+    /// Reproductores abiertos (bus y nombre visible); vacío si hay menos de dos.
+    pub players: Vec<(String, String)>,
     pub art: Option<Pixbuf>,
     /// Color de la carátula para las barras y el brillo.
     pub art_color: Rgb,
@@ -402,6 +407,14 @@ impl CoreState {
             self.clock24 = on;
         }
         self.changed("features");
+    }
+
+    /// ¿Se callan las tarjetas? «No molestar», o el automático durante el enfoque del Pomodoro o una llamada.
+    pub fn quiet(&self) -> bool {
+        let s = &self.services;
+        let focus = self.pomo.1 && s.pomo.as_ref().is_some_and(|p| p.work);
+        let own = notifyd::serving() && notifyd::dnd();
+        own || s.quick.dnd == Some(true) || (self.is_feature("dnd_auto") && (focus || s.audio.call.is_some()))
     }
 
     pub fn is_feature(&self, name: &str) -> bool {

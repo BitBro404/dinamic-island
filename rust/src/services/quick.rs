@@ -8,6 +8,7 @@ use crate::platform::desktop::Desktop;
 use crate::platform::dnd;
 use crate::platform::spec::Act;
 use crate::services::audiowatch::tied;
+use crate::services::notifyd;
 use crate::services::exec;
 use crate::services::network::nm_split;
 use gtk::gio::{self, prelude::*, BusType, DBusCallFlags, DBusConnection};
@@ -210,6 +211,22 @@ enum Dnd {
     Command(&'static [&'static str], &'static [&'static str]),
 }
 
+/// «No molestar» de Plasma; `None` si no es Plasma quien atiende los avisos.
+fn plasma_dnd(ses: &DBusConnection) -> Option<bool> {
+    let args = Some((notifyd::NAME, "Inhibited").to_variant());
+    let what = (notifyd::NAME, notifyd::PATH, PROPS, "Get");
+    call::<(Variant,)>(ses, what, args, "(v)", DBusCallFlags::NO_AUTO_START)?.0.get()
+}
+
+/// Lo que escribe el botón de Plasma: un año, o nada para apagarlo.
+fn plasma_dnd_argv(on: bool, year: i32) -> Vec<String> {
+    let mut argv: Vec<String> = ["kwriteconfig6", "--notify", "--file", "plasmanotifyrc", "--group", "DoNotDisturb", "--key", "Until"]
+        .map(String::from)
+        .into();
+    argv.extend(if on { vec![format!("{},1,1,0,0,0", year + 2)] } else { vec!["--delete".into(), String::new()] });
+    argv
+}
+
 fn dnd_backend() -> Option<Dnd> {
     let methods = dnd::methods();
     let m = pick(&methods, &Tools::real(), &Desktop::real())?;
@@ -223,12 +240,17 @@ fn dnd_backend() -> Option<Dnd> {
         ),
         ("MATE", _) => Dnd::Key("org.mate.NotificationDaemon", "do-not-disturb", false),
         (_, Act::CmdPair(get, toggle)) => Dnd::Command(get, toggle),
-        // shortcut: Plasma no tiene casilla, portarla cuando se pruebe la isla Rust en KDE
         _ => return None,
     })
 }
 
 fn read_dnd(ses: &DBusConnection) -> Option<bool> {
+    if notifyd::serving() {
+        return Some(notifyd::dnd());
+    }
+    if let Some(on) = plasma_dnd(ses) {
+        return Some(on);
+    }
     match dnd_backend()? {
         Dnd::Budgie => {
             let what = (BUDGIE.0, BUDGIE.1, BUDGIE.2, "GetDoNotDisturb");
@@ -363,6 +385,13 @@ pub fn toggle(key: &str) {
         "airplane" => {
             let verb = if airplane() == Some(true) { "unblock" } else { "block" };
             run(&["rfkill", verb, "all"]);
+        }
+        // el suyo lo guarda la ventana, con el resto de la configuración
+        "dnd" if notifyd::serving() => {}
+        "dnd" if plasma_dnd(&ses).is_some() => {
+            let year = gtk::glib::DateTime::now_local().map_or(2100, |d| d.year());
+            let argv = plasma_dnd_argv(plasma_dnd(&ses) == Some(false), year);
+            run(&argv.iter().map(String::as_str).collect::<Vec<_>>());
         }
         "dnd" => match dnd_backend() {
             Some(Dnd::Budgie) => {

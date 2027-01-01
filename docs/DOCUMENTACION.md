@@ -85,6 +85,13 @@ este orden de prioridad:
   agentes. Las animadas van a 20 cuadros por segundo, solo mientras se ven, y se detienen si el sistema tiene las
   animaciones apagadas. La que menos gasta es la tradicional.
 
+**Música en Inicio:** se salta a otro punto con clic o arrastre en la barra (al soltar) o con las flechas, de 5 en 5
+segundos, si el reproductor lo permite (`CanSeek`) y dice la duración. Con dos o más reproductores sale una fila para
+elegir cuál se controla; la elección dura hasta que se cierra ese reproductor.
+
+**Salida de audio:** si hay más de una disponible, la flecha junto al volumen las despliega: tarjetas, puertos de una
+misma tarjeta y Bluetooth. Al elegir, lo que ya suena también se mueve. Necesita `pactl`.
+
 **Brillo:** Inicio tiene una barra de brillo bajo la del volumen, del 5 al 100 %. Lo cambia `logind`, sin contraseña.
 Solo sale si la pantalla lo permite (`/sys/class/backlight`): en portátiles, no en monitores externos.
 
@@ -122,8 +129,9 @@ en *Más → Funciones*, activa por defecto (apagada: solo 3 burbujas).
 | **Temporizador** | Inicio → Alarma | Cuenta atrás en la píldora; al terminar, alarma a pantalla ancha durante 10 s |
 | **Pomodoro** | Inicio → Pomodoro | Enfoque, descanso y descanso largo (por defecto 25/5/15 min, descanso largo cada 4). Pausar, reiniciar y avance automático |
 | **Recordatorios** | Más → Recordar | Escribes en español «qué y cuándo»: *«llamar a Ana en 20 min»*, *«daily a las 9:30»*, *«mañana a las 8 pagar luz»*. Se ven en la píldora 5 min antes y avisan a la hora |
-| **Mi día** (solo Rust) | Inicio → DEV → Mi día | La tarea en la que trabajas, con pausar, seguir y terminar, y su tiempo de hoy en una burbuja (verde en marcha, naranja en pausa). *Copiar resumen* junta tareas, commits hechos hoy en este equipo y PR. No ve commits de otros equipos ni de repos no vigilados |
-| **ClickUp en Mi día** (solo Rust, apagada de fábrica) | Inicio → DEV → Mi día, sección CLICKUP | Tus tareas abiertas de ClickUp, leídas por Claude Code cada 5 min. Empezar una la enlaza a tu día. No escribe nada en ClickUp y gasta cuota de Claude |
+| **Mi día** (solo Rust) | Inicio → DEV → Mi día | Tu día en tres grupos: **Ahora**, la tarea en la que trabajas, con su tiempo también en una burbuja (verde en marcha, naranja en pausa); **Después**, lo pendiente; y **Hecho**. Un solo campo: «Arreglar login» empieza una tarea y «Diseño 45 min» registra una reunión; antes de pulsar Intro te dice cuál de las dos. Pulsa una fila para ver sus demás acciones, como corregir de 5 en 5 minutos. La papelera borra y pide confirmación: hay que pulsarla dos veces. Arriba, el total de horas de hoy; al pulsarlo, tareas y reuniones por separado. *Copiar resumen* junta horas, tareas, reuniones, commits hechos hoy en este equipo y PR. No ve commits de otros equipos ni de repos no vigilados |
+| **ClickUp en Mi día** (solo Rust, apagada de fábrica) | Inicio → DEV → Mi día → Elegir de ClickUp | Tus tareas abiertas de ClickUp, leídas por Claude Code cada 5 min. Empezar una la enlaza a tu día. No escribe nada en ClickUp y gasta cuota de Claude |
+| **Calendario en Mi día** (solo Rust, apagada de fábrica) | Burbuja, tarjeta e Inicio → DEV → Mi día | Todos tus eventos de hoy en Google Calendar. Los que tienen hora llevan burbuja, desde 15 min antes hasta 5 después, y una tarjeta 2 min antes, también con «No molestar»: si es de Meet, Teams o Zoom, un clic entra. Los de todo el día solo salen en la lista. Claude Code lee el calendario principal cada 30 min, así que uno creado hace poco puede faltar hasta pulsar *Sincronizar*. No salen los cancelados ni rechazados, ni las tareas de Google Tasks: el conector no las entrega. Un evento que ya terminó pasa a *Hecho* y se suma a tus horas con *Registrar*. Entrar desde la isla pone en pausa la tarea en marcha, para no contar ese rato dos veces; a la hora prevista de fin sale otra tarjeta y, con un clic, registra la reunión y sigue con esa tarea. Solo lee y gasta cuota de Claude. Requiere autorizar Google Calendar en claude.ai → Ajustes → Conectores |
 | **Monitor del sistema** | Más → Sistema | CPU, RAM y temperatura con gráfica, y los procesos que más consumen. Avisa si un proceso usa más del 90 % de un núcleo durante 45 s, si falta memoria o si el equipo se calienta. Lee `/proc` y `/sys` |
 | **Descargas** | Más → Descargas | Vigila la carpeta Descargas: archivos `.crdownload` (Chrome) y `.part` (Firefox). Muestra el progreso y la velocidad en la píldora y avisa al terminar |
 | **Más** | Botón ⋯ | Herramientas extra y los interruptores de cada función |
@@ -184,14 +192,21 @@ Para apagar el audio en vivo: *Más → Funciones → Audio en vivo*.
 
 La isla monitoriza el bus `org.freedesktop.Notifications` (funciona con cualquier servidor que lo
 implemente) y, cuando está disponible, prefiere el adaptador nativo: Budgie, GNOME, KDE, XFCE, mako,
-SwayNC o dunst. No molestar se lee y se cambia con gsettings, `xfconf-query` o el comando del daemon.
+SwayNC o dunst. No molestar se lee y se cambia con gsettings, `xfconf-query` o el comando del daemon; en
+Plasma, con el mismo ajuste que su botón (`plasmanotifyrc`).
+
+**Si nadie atiende los avisos**, lo hace la isla. Pasa en Plasma cuando el panel no tiene la bandeja del sistema ni el
+complemento «Notificaciones»: las apps se quedan esperando una respuesta. La isla toma el servicio al arrancar o,
+si Plasma se acaba de abrir, 30 segundos después, para que vaya primero. Lo cede a otro servidor que pida sustituirla. Plasma no lo pide: si
+le añades «Notificaciones» con la isla abierta, cierra la sesión y vuelve a entrar.
 El centro de avisos usa el panel del escritorio o la extensión; si no hay ningún método, el botón se
 oculta (no se muestra un botón que no hace nada).
 
 | Función | Dónde | Qué hace |
 |---|---|---|
 | **Avisos** | Píldora, Inicio → Avisos | Cada notificación aparece como tarjeta en la píldora. El historial guarda hasta 60, con un contador de no leídas |
-| **No molestar** | Casilla del inicio | Silencia las tarjetas, salvo las urgentes |
+| **No molestar** | Casilla del inicio | Silencia las tarjetas, salvo las urgentes. Si atiende la isla, se recuerda al reiniciar |
+| **No molestar automático** | Más → funciones (`dnd_auto`, apagada de fábrica) | Lo mismo durante el enfoque del Pomodoro y las llamadas, sin tocar la casilla |
 | **Teams y correo** | Inicio → botón *Teams y correo* | Separa las notificaciones de Microsoft Teams y de Outlook web en dos secciones, con un contador de no leídos. Clic en un mensaje: abre Teams u Outlook |
 
 **Requisitos para Teams y correo:**
@@ -340,7 +355,7 @@ Todo lo que cambias desde la isla se guarda en `~/.config/isla-dinamica/config.j
 no es válida, se usa el valor por defecto. La plantilla facial va aparte, en
 `~/.config/isla-dinamica/identity/gallery.json` (solo vectores, nunca imágenes). Las tareas de «Mi día» van en
 `~/.config/isla-dinamica/tasks.json`; las terminadas se borran a los 30 días. La última lista de ClickUp queda en
-`~/.config/isla-dinamica/clickup.json`.
+`~/.config/isla-dinamica/clickup.json` y la de eventos, sin invitados ni descripciones, en `meetings.json`.
 
 | Clave | Por defecto | Para qué |
 |---|---|---|

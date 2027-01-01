@@ -14,6 +14,8 @@ pub const TASKS_FILE: &str = "tasks.json";
 /// Un salto mayor entre tics es una suspensión o un cambio de hora, no trabajo.
 const MAX_GAP: f64 = 5.0;
 const SAVE_EVERY: f64 = 60.0;
+/// Origen de las reuniones registradas.
+const MEETING: &str = "meeting:";
 const KEEP_DONE: f64 = 30.0 * 86_400.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +42,10 @@ impl Task {
     pub fn secs_on(&self, day: &str) -> f64 {
         self.days.get(day).copied().unwrap_or(0.0)
     }
+
+    pub fn is_meeting(&self) -> bool {
+        self.source.as_deref().is_some_and(|s| s.starts_with(MEETING))
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -53,6 +59,8 @@ pub struct DayTasks {
     current: Option<String>,
     running: bool,
     locked: bool,
+    /// La tarea que se pausó al entrar a una reunión.
+    held: Option<String>,
     last: Option<f64>,
     saved: f64,
     path: PathBuf,
@@ -85,7 +93,7 @@ impl DayTasks {
             }),
             Err(_) => Saved::default(),
         };
-        Self { items: saved.tasks, current: saved.current, running: false, locked: false, last: None, saved: 0.0, path }
+        Self { items: saved.tasks, current: saved.current, running: false, locked: false, held: None, last: None, saved: 0.0, path }
     }
 
     fn save(&mut self, now: f64) {
@@ -139,6 +147,39 @@ impl DayTasks {
         true
     }
 
+    /// Anota una reunión de hoy ya terminada. `event` es el del calendario, que solo se registra una vez.
+    pub fn log_meeting(&mut self, event: Option<&str>, text: &str, secs: f64, now: f64) -> bool {
+        if event.is_some_and(|e| self.logged(e)) || secs <= 0.0 {
+            return false;
+        }
+        // el número evita repetir el id si se registran dos en el mismo instante
+        let id = format!("m{now:.6}-{}", self.items.len());
+        let source = Some(format!("{MEETING}{}", event.unwrap_or_default()));
+        let days = BTreeMap::from([(day(now), secs)]);
+        let text = text.chars().take(200).collect();
+        self.items.push(Task { id, text, source, done_at: Some(now), days, ..Default::default() });
+        self.save(now);
+        true
+    }
+
+    pub fn logged(&self, event: &str) -> bool {
+        self.items.iter().any(|t| t.source.as_deref().and_then(|s| s.strip_prefix(MEETING)) == Some(event))
+    }
+
+    /// Corrige lo que duró hoy una reunión registrada: entre un minuto y un día.
+    pub fn adjust(&mut self, id: &str, secs: f64, now: f64) {
+        if let Some(t) = self.items.iter_mut().find(|t| t.id == id && t.is_meeting()) {
+            let d = t.days.entry(day(now)).or_default();
+            *d = (*d + secs).clamp(60.0, 86_400.0);
+            self.save(now);
+        }
+    }
+
+    /// Segundos de hoy: (tareas, reuniones).
+    pub fn totals(&self, now: f64) -> (f64, f64) {
+        totals(&self.items, &day(now))
+    }
+
     pub fn locked(&self) -> bool {
         self.locked
     }
@@ -148,8 +189,22 @@ impl DayTasks {
             t.done_at = None;
             self.current = Some(id.into());
             self.running = true;
+            self.held = None;
             self.save(now);
         }
+    }
+
+    /// Pausa por entrar a una reunión: recuerda con qué tarea se estaba.
+    pub fn hold(&mut self, now: f64) {
+        if self.running {
+            self.pause(now);
+            self.held = self.current.clone();
+        }
+    }
+
+    /// La tarea a la que volver tras la reunión; ninguna si entre tanto se tocó otra.
+    pub fn held(&self) -> Option<&Task> {
+        self.current().filter(|t| !self.running && Some(&t.id) == self.held.as_ref())
     }
 
     pub fn pause(&mut self, now: f64) {
@@ -205,6 +260,71 @@ impl DayTasks {
     }
 }
 
+fn totals(tasks: &[Task], day: &str) -> (f64, f64) {
+    let sum = |meetings: bool| tasks.iter().filter(|t| t.is_meeting() == meetings).fold(0.0, |s, t| s + t.secs_on(day));
+    (sum(false), sum(true))
+}
+
+/// «4 h 15 min», y de qué se compone: [«tareas 4 h», «reuniones 15 min»].
+pub fn total_text((tasks, meetings): (f64, f64)) -> Option<(String, Vec<String>)> {
+    let parts = [("tareas", tasks), ("reuniones", meetings)];
+    let parts: Vec<_> = parts.iter().filter(|(_, s)| *s > 0.0).map(|(n, s)| format!("{n} {}", fmt_dur(*s))).collect();
+    (!parts.is_empty()).then(|| (fmt_dur(tasks + meetings), parts))
+}
+
+/// «Diseño 45 min», «Daily 1 h 30», «Cliente 1,5 h» → (nombre, segundos). La duración va al final.
+pub fn parse_meeting(text: &str) -> Option<(String, f64)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let unit = |w: &str| {
+        let w = w.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.')).to_lowercase();
+        is_hour(&w) || is_min(&w)
+    };
+    // de la más larga, «1 hora y 30 minutos», a la más corta, «45m»
+    (1..=5.min(words.len().saturating_sub(1))).rev().find_map(|n| {
+        let (name, dur) = words.split_at(words.len() - n);
+        let secs = parse_dur(&dur.join(" ").to_lowercase())?;
+        if name.last().is_some_and(|w| unit(w)) {
+            return None; // «1 h 75 min»: la duración está mal, no es parte del nombre
+        }
+        let end = name.iter().rposition(|w| !matches!(*w, "de" | "por" | "durante" | "-" | "–" | "·" | ":" | ","))?;
+        let name = name[..=end].join(" ");
+        Some((name.trim_end_matches([':', ',']).to_string(), secs))
+    })
+}
+
+fn is_min(u: &str) -> bool {
+    matches!(u, "m" | "min" | "mins" | "minuto" | "minutos")
+}
+
+fn is_hour(u: &str) -> bool {
+    matches!(u, "h" | "hr" | "hrs" | "hora" | "horas")
+}
+
+fn parse_dur(s: &str) -> Option<f64> {
+    // parte «1h30» en número, unidad y resto
+    let take = |s: &str| {
+        let s = s.trim_start();
+        let i = s.find(|c: char| !(c.is_ascii_digit() || matches!(c, ',' | '.'))).unwrap_or(s.len());
+        let n: f64 = s[..i].replace(',', ".").parse().ok()?;
+        let s = s[i..].trim_start();
+        let j = s.find(|c: char| !c.is_alphabetic()).unwrap_or(s.len());
+        Some((n, s[..j].to_string(), s[j..].trim().to_string()))
+    };
+    let (n, unit, rest) = take(s)?;
+    let secs = if is_min(&unit) && rest.is_empty() {
+        n * 60.0
+    } else if is_hour(&unit) {
+        let more = match rest.strip_prefix("y ").unwrap_or(&rest) {
+            "" => 0.0,
+            r => take(r).filter(|(m, u, end)| *m < 60.0 && (u.is_empty() || is_min(u)) && end.is_empty())?.0,
+        };
+        n * 3600.0 + more * 60.0
+    } else {
+        return None;
+    };
+    (60.0..=86_400.0).contains(&secs).then_some(secs)
+}
+
 /// «<1 min», «45 min», «1 h 20 min».
 pub fn fmt_dur(secs: f64) -> String {
     let m = (secs.max(0.0) / 60.0) as u64;
@@ -231,7 +351,10 @@ pub fn summary(now: f64, tasks: &[Task], commits: &[(String, DayCommit)], merged
             out.extend(lines);
         }
     };
-    let tasks = tasks.iter().filter(|t| t.secs_on(&today) > 0.0 || t.done_at.is_some_and(|at| at >= start));
+    let hours = total_text(totals(tasks, &today));
+    let meetings = tasks.iter().filter(|t| t.is_meeting() && t.secs_on(&today) > 0.0);
+    let meetings = meetings.map(|t| format!("- {} · {}", t.text, fmt_dur(t.secs_on(&today)))).collect();
+    let tasks = tasks.iter().filter(|t| !t.is_meeting()).filter(|t| t.secs_on(&today) > 0.0 || t.done_at.is_some_and(|at| at >= start));
     section(
         "Tareas",
         tasks
@@ -242,11 +365,15 @@ pub fn summary(now: f64, tasks: &[Task], commits: &[(String, DayCommit)], merged
             })
             .collect(),
     );
+    section("Reuniones", meetings);
     section("Commits", commits.iter().map(|(repo, c)| format!("- {repo}: {} ({})", c.subject, c.sha)).collect());
     let pr = |state: &str, p: &Pr| format!("- {state}: {} #{} {}", p.repo, p.num, p.title);
     section("PR", merged.iter().map(|p| pr("fusionada", p)).chain(open.iter().map(|p| pr("abierta", p))).collect());
     if out.is_empty() {
         return None;
+    }
+    if let Some((total, parts)) = hours {
+        out.insert(0, format!("Horas: {total} ({})", parts.join(", ")));
     }
     let year = today.split('-').next().unwrap_or_default();
     Some(format!("Resumen · {} {year}\n{}", crate::fmt::fecha_corta(now), out.join("\n")))

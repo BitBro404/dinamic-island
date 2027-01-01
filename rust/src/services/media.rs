@@ -3,6 +3,7 @@
 use crate::ui::skins::Rgb;
 use gtk::gdk_pixbuf::{InterpType, Pixbuf, PixbufLoader};
 use gtk::gio::{self, DBusCallFlags, DBusConnection};
+use gtk::glib::variant::ObjectPath;
 use gtk::glib::{ToVariant, Variant, VariantTy};
 use gtk::prelude::PixbufLoaderExt;
 use std::collections::HashMap;
@@ -23,6 +24,19 @@ pub struct MediaNow {
     pub length: f64,
     pub position: f64,
     pub playing: bool,
+    /// Identificador de la pista para `SetPosition`; vacío si no lo da.
+    pub track: String,
+    pub can_seek: bool,
+}
+
+/// Lo que hay abierto: los que tienen algo que mostrar y el nombre visible de cada uno.
+#[derive(Debug, Clone, Default)]
+pub struct Players {
+    pub found: Vec<MediaNow>,
+    /// Bus y nombre visible, en el orden de `found`. Solo se pide si hay dos o más.
+    pub labels: Vec<(String, String)>,
+    /// Todos los del bus, también los parados.
+    pub open: Vec<String>,
 }
 
 type Props = HashMap<String, Variant>;
@@ -68,18 +82,37 @@ pub fn parse_player(name: &str, p: &Props) -> Option<MediaNow> {
         length: secs(&meta, "mpris:length"),
         position: secs(p, "Position"),
         playing: status == "Playing",
+        track: meta.get("mpris:trackid").and_then(|v| v.str()).unwrap_or_default().into(),
+        can_seek: p.get("CanSeek").and_then(|v| v.get()).unwrap_or(false),
     })
 }
 
-/// El que suena (mejor el último que se usó); si todos están en pausa, el último usado.
-pub fn pick(found: Vec<MediaNow>, last: Option<&str>) -> Option<MediaNow> {
+/// El elegido a mano; si no, el que suena (mejor el último que se usó) y, con todos en pausa, el último usado.
+pub fn pick(found: Vec<MediaNow>, chosen: Option<&str>, last: Option<&str>) -> Option<MediaNow> {
+    if let Some(m) = found.iter().find(|m| Some(m.name.as_str()) == chosen) {
+        return Some(m.clone());
+    }
     let any = found.iter().any(|m| m.playing);
     let mut usable: Vec<_> = found.into_iter().filter(|m| m.playing == any).collect();
     let i = usable.iter().position(|m| Some(m.name.as_str()) == last);
     (!usable.is_empty()).then(|| usable.swap_remove(i.unwrap_or(0)))
 }
 
-pub async fn poll(bus: &DBusConnection, last: Option<String>) -> Option<MediaNow> {
+/// Nombres para los botones: sin repetidos y nunca vacíos.
+pub fn labels(named: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (bus, name) in named {
+        let short = bus.trim_start_matches(PREFIX).split('.').next().unwrap_or_default();
+        let name = if name.trim().is_empty() { short } else { name.trim() };
+        let taken = |l: &str| out.iter().any(|(_, o)| o == l);
+        let label = (2..).map(|n| format!("{name} {n}")).find(|l| !taken(l)).filter(|_| taken(name));
+        let label = label.unwrap_or_else(|| name.into());
+        out.push((bus, label));
+    }
+    out
+}
+
+pub async fn poll(bus: &DBusConnection) -> Option<Players> {
     let call = |dest: String, path, iface, method, args: Option<Variant>, reply: &'static str| {
         bus.call_future(
             Some(&dest),
@@ -95,11 +128,14 @@ pub async fn poll(bus: &DBusConnection, last: Option<String>) -> Option<MediaNow
     let names = call(BUS.into(), "/org/freedesktop/DBus", BUS, "ListNames", None, "(as)")
         .await
         .ok()?;
-    let mut found = Vec::new();
-    for name in names.child_value(0).get::<Vec<String>>()? {
+    let (mut found, mut open) = (Vec::new(), Vec::new());
+    let mut names = names.child_value(0).get::<Vec<String>>()?;
+    names.sort(); // el bus no promete orden y los botones no deben saltar de sitio
+    for name in names {
         if !name.starts_with(PREFIX) {
             continue;
         }
+        open.push(name.clone());
         let args = Some((IFACE,).to_variant());
         let props = "org.freedesktop.DBus.Properties";
         if let Ok(v) = call(name.clone(), PATH, props, "GetAll", args, "(a{sv})").await {
@@ -107,16 +143,40 @@ pub async fn poll(bus: &DBusConnection, last: Option<String>) -> Option<MediaNow
             found.extend(parse_player(&name, &p));
         }
     }
-    pick(found, last.as_deref())
+    let mut named = Vec::new();
+    if found.len() > 1 {
+        for m in &found {
+            let args = Some(("org.mpris.MediaPlayer2", "Identity").to_variant());
+            let id = call(m.name.clone(), PATH, "org.freedesktop.DBus.Properties", "Get", args, "(v)").await;
+            let id = id.ok().and_then(|v| v.child_value(0).as_variant()).and_then(|v| v.get::<String>());
+            named.push((m.name.clone(), id.unwrap_or_default()));
+        }
+    }
+    Some(Players { found, labels: labels(named), open })
 }
 
-pub fn command(bus: &DBusConnection, name: &str, method: &str) {
+/// Orden para ir a `to` segundos: método y argumentos, o `None` si no se puede saltar.
+pub fn seek_call(m: &MediaNow, to: f64) -> Option<(&'static str, Variant)> {
+    if !m.can_seek || m.length <= 0.0 || !to.is_finite() {
+        return None;
+    }
+    // el final exacto haría pasar a la canción siguiente
+    let to = to.clamp(0.0, (m.length - 1.0).max(0.0));
+    let us = |s: f64| (s * 1e6) as i64;
+    match ObjectPath::try_from(m.track.clone()) {
+        Ok(path) if !m.track.ends_with("/NoTrack") => Some(("SetPosition", (path, us(to)).to_variant())),
+        // relativo a la última lectura, de hace un segundo como mucho
+        _ => Some(("Seek", (us(to - m.position),).to_variant())),
+    }
+}
+
+pub fn command(bus: &DBusConnection, name: &str, method: &str, args: Option<&Variant>) {
     bus.call(
         Some(name),
         PATH,
         IFACE,
         method,
-        None,
+        args,
         None,
         DBusCallFlags::NONE,
         1000,

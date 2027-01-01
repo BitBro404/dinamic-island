@@ -27,9 +27,9 @@ const ORANGE: (f64, f64, f64) = (1.0, 0.62, 0.04);
 
 /// Funciones que esta versión ya tiene: las demás llegan con su página.
 // shortcut: lista a mano, quitarla cuando estén portadas todas
-const READY: [&str; 31] = [
+const READY: [&str; 32] = [
     "tab_hide", "clock24", "audio", "privacy", "bt_bubble", "weather", "sysmon", "mem_relief", "netmon", "downloads",
-    "reminders", "day_tasks", "clickup", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
+    "reminders", "day_tasks", "clickup", "meetings", "fx", "agents", "agent_wait", "servers", "ports", "containers", "devclip", "context", "units", "disk", "hosts", "git", "github", "deploys", "ci", "long_cmd", "ms", "presence",
 ];
 
 /// Lo que el panel necesita de una página.
@@ -1368,6 +1368,7 @@ pub fn tools(cmd: &OnCmd) -> Vec<(&'static str, Box<dyn View>)> {
         ("clip", Box::new(ClipView::new(cmd))),
         ("reminders", Box::new(RemindersView::new(cmd))),
         ("day", Box::new(DayView::new(cmd))),
+        ("clickup", Box::new(ClickupView::new(cmd))),
         ("fx", Box::new(FxView::new(cmd))),
         ("weather", Box::new(WeatherView::new(cmd))),
     ]
@@ -1730,70 +1731,280 @@ impl View for RemindersView {
     }
 }
 
-/// «Mi día»: la tarea actual, las demás de hoy y el resumen para copiar.
+/// Lista que se lee de otro servicio: título, cuándo se leyó, botón, error y filas.
+struct Synced<T> {
+    area: gtk::Box,
+    note: Label,
+    sync: gtk::Button,
+    error: Label,
+    list: List<(Vec<T>, &'static str)>,
+}
+
+impl<T: Clone + PartialEq + 'static> Synced<T> {
+    fn new(title: &str, tip: &str, cmd: &OnCmd, sync: Cmd) -> Self {
+        let area = vbox(2);
+        area.set_margin_top(8);
+        let head = gtk::Box::new(Orientation::Horizontal, 8);
+        head.pack_start(&label(title, Some("section")), true, true, 0);
+        let sync = icon_button("view-refresh-symbolic", tip, cmd, sync);
+        head.pack_end(&sync, false, false, 0);
+        let note = plain("", "dim small");
+        head.pack_end(&note, false, false, 0);
+        area.pack_start(&head, false, false, 0);
+        let error = plain("", "orange small");
+        error.set_line_wrap(true);
+        error.set_xalign(0.0);
+        area.pack_start(&error, false, false, 0);
+        let list = List::new(2);
+        area.pack_start(&list.area, false, false, 0);
+        on_demand(&[area.upcast_ref(), error.upcast_ref(), sync.upcast_ref()]);
+        Self { area, note, sync, error, list }
+    }
+
+    fn fill(&self, rows: Vec<T>, note: &str, error: Option<&str>, none: &'static str, make: impl Fn(&T) -> Widget) {
+        self.note.set_text(note);
+        self.error.set_text(error.unwrap_or_default());
+        self.error.set_visible(error.is_some());
+        self.list.fill((rows, none), |(rows, none), add| {
+            rows.iter().for_each(|t| add(&make(t)));
+            if rows.is_empty() && !none.is_empty() {
+                add(&empty(none));
+            }
+        });
+    }
+}
+
+/// Piezas que se muestran según los datos, no con el `show_all` del panel.
+fn on_demand(ws: &[&Widget]) {
+    for w in ws {
+        w.show_all();
+        w.set_no_show_all(true);
+        w.hide();
+    }
+}
+
+/// Desplaza la lista lo justo para que se vea entero algo que se acaba de mostrar.
+fn reveal(w: &gtk::Box) {
+    let w = w.clone();
+    // su sitio se sabe cuando GTK lo ha colocado
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+        let port = w.ancestor(gtk::Viewport::static_type()).and_then(|v| v.downcast::<gtk::Viewport>().ok());
+        let Some((adj, body)) = port.and_then(|v| Some((v.vadjustment()?, v.child()?))) else { return };
+        if let Some((_, y)) = w.translate_coordinates(&body, 0, 0) {
+            adj.clamp_page(f64::from(y), f64::from(y + w.allocated_height()));
+        }
+    });
+}
+
+/// Filas de «Mi día» que al pulsarlas enseñan sus demás acciones; solo una abierta a la vez.
+#[derive(Clone, Default)]
+struct Unfold {
+    open: Rc<RefCell<Option<String>>>,
+    rows: Rc<RefCell<Vec<(String, gtk::glib::WeakRef<gtk::Box>)>>>,
+}
+
+impl Unfold {
+    fn toggle(&self, key: &str) {
+        let same = self.open.borrow().as_deref() == Some(key);
+        *self.open.borrow_mut() = (!same).then(|| key.to_string());
+        self.rows.borrow_mut().retain(|(k, w)| match w.upgrade() {
+            Some(w) => {
+                w.set_visible(!same && k == key);
+                if w.is_visible() {
+                    reveal(&w);
+                }
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// `make` recibe la fila ya con su clic, si hay más acciones; van debajo.
+    fn wrap(&self, key: &str, more: &[gtk::Button], make: impl FnOnce(Option<Box<dyn Fn()>>) -> gtk::Box) -> Widget {
+        if more.is_empty() {
+            return make(None).upcast();
+        }
+        let (me, k) = (self.clone(), key.to_string());
+        let area = vbox(0);
+        area.pack_start(&make(Some(Box::new(move || me.toggle(&k)))), false, false, 0);
+        let acts = gtk::Box::new(Orientation::Horizontal, 6);
+        acts.set_margin_start(42);
+        acts.set_margin_bottom(6);
+        more.iter().for_each(|b| acts.pack_start(b, false, false, 0));
+        on_demand(&[acts.upcast_ref()]);
+        acts.set_visible(self.open.borrow().as_deref() == Some(key));
+        area.pack_start(&acts, false, false, 0);
+        self.rows.borrow_mut().retain(|(_, w)| w.upgrade().is_some());
+        self.rows.borrow_mut().push((key.into(), acts.downgrade()));
+        area.upcast()
+    }
+}
+
+/// «Mi día»: qué haces ahora, qué viene después y qué está hecho, con el total y el resumen para copiar.
 struct DayView {
     frame: Frame,
     cmd: OnCmd,
     entry: gtk::Entry,
-    list: List<DayInfo>,
-    subs: RefCell<Vec<Label>>,
-    click: gtk::Box,
-    click_note: Label,
-    click_error: Label,
-    click_list: List<(Vec<ClickRow>, &'static str)>,
+    total: gtk::Button,
+    hours: Label,
+    parts: Label,
+    now: gtk::Box,
+    now_list: List<(Vec<DayItem>, bool)>,
+    /// El detalle de la tarea actual, que cambia cada segundo.
+    live: RefCell<Option<Label>>,
+    later: Synced<DayItem>,
+    done: gtk::Box,
+    done_list: List<Vec<DayItem>>,
+    nothing: Widget,
+    unfold: Unfold,
+    /// Qué hará Intro, o la pregunta antes de borrar: siempre una línea, para que la lista no se mueva entre los dos clics.
+    hint: Label,
+    confirm: Confirm,
 }
 
 impl DayView {
     fn new(cmd: &OnCmd) -> Self {
+        use crate::services::daytasks::parse_meeting;
         let copy = cmd_button("chip", "Copiar resumen", cmd, Cmd::DayCopy);
-        copy.set_tooltip_text(Some("Tareas, commits y PR de hoy, para el daily"));
+        copy.set_tooltip_text(Some("Horas, tareas, reuniones, commits y PR de hoy, para el daily"));
         let frame = Frame::new(cmd, "Mi día", "home", Some(copy.upcast_ref()));
+        let hours = label("", Some("subtitle"));
+        let total = button("row", None, Some("Ver tareas y reuniones por separado"));
+        total.add(&hours);
+        let parts = plain("", "dim small");
+        parts.set_xalign(0.0);
+        parts.set_margin_start(8);
+        on_demand(&[total.upcast_ref(), parts.upcast_ref()]);
+        let p = parts.clone();
+        total.connect_clicked(move |_| p.set_visible(!p.is_visible()));
+        frame.add(&total);
+        frame.add(&parts);
         let entry = gtk::Entry::new();
-        entry.set_placeholder_text(Some("¿En qué trabajas? Escribe y pulsa Intro"));
+        entry.set_placeholder_text(Some("¿En qué trabajas?"));
+        // con el foco puesto GTK esconde el texto de ejemplo: esta línea sigue a la vista
+        let hint = plain(&day_hint(""), "dim small");
+        hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        hint.set_xalign(0.0);
+        hint.set_margin_start(8);
+        let h = hint.clone();
+        entry.connect_changed(move |e| h.set_text(&day_hint(&e.text())));
         let c = cmd.clone();
         entry.connect_activate(move |e| {
             let text = e.text().trim().to_string();
             if !text.is_empty() {
                 e.set_text("");
-                send(&c, Cmd::DayStart(text));
+                send(&c, if parse_meeting(&text).is_some() { Cmd::MeetLog(text) } else { Cmd::DayStart(text) });
             }
         });
         frame.add(&entry);
-        let list = List::new(2);
-        let click = vbox(2);
-        click.set_margin_top(8);
-        let head = gtk::Box::new(Orientation::Horizontal, 8);
-        head.pack_start(&label("CLICKUP", Some("section")), true, true, 0);
-        head.pack_end(&icon_button("view-refresh-symbolic", "Sincronizar ClickUp", cmd, Cmd::ClickupSync), false, false, 0);
-        let click_note = plain("", "dim small");
-        head.pack_end(&click_note, false, false, 0);
-        click.pack_start(&head, false, false, 0);
-        let click_error = plain("", "orange small");
-        click_error.set_line_wrap(true);
-        click_error.set_xalign(0.0);
-        click.pack_start(&click_error, false, false, 0);
-        let click_list = List::new(2);
-        click.pack_start(&click_list.area, false, false, 0);
-        // la función y el error mandan, no el `show_all` del panel
-        for w in [click.upcast_ref::<Widget>(), click_error.upcast_ref()] {
-            w.show_all();
-            w.set_no_show_all(true);
-            w.hide();
-        }
+        frame.add(&hint);
+        let group = |title: &str, list: &gtk::Box| {
+            let b = vbox(2);
+            b.set_margin_top(8);
+            b.pack_start(&label(title, Some("section")), false, false, 0);
+            b.pack_start(list, false, false, 0);
+            on_demand(&[b.upcast_ref()]);
+            b
+        };
+        let (now_list, done_list) = (List::new(2), List::new(2));
+        let (now, done) = (group("AHORA", &now_list.area), group("HECHO", &done_list.area));
+        let later = Synced::new("DESPUÉS", "Sincronizar calendario", cmd, Cmd::MeetingsSync);
+        let nothing = empty("Aún no tienes nada hoy");
+        on_demand(&[&nothing]);
         let body = vbox(0);
-        body.pack_start(&list.area, false, false, 0);
-        body.pack_start(&click, false, false, 0);
+        for w in [now.upcast_ref::<Widget>(), later.area.upcast_ref(), done.upcast_ref(), &nothing] {
+            body.pack_start(w, false, false, 0);
+        }
         frame.add(&scroller(&body, 400));
-        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), click, click_note, click_error, click_list }
+        let (live, unfold) = (RefCell::default(), Unfold::default());
+        Self { frame, cmd: cmd.clone(), entry, total, hours, parts, now, now_list, live, later, done, done_list, nothing, unfold, hint, confirm: Confirm::default() }
+    }
+
+    /// Papelera: el primer clic pregunta en la línea de ayuda y el segundo borra.
+    fn trash(&self, id: &str, text: &str) -> gtk::Button {
+        let ask = format!("Pulsa otra vez para borrar «{text}»");
+        let v = (&self.cmd, &self.confirm, &self.hint);
+        let b = confirm_button("user-trash-symbolic", "Borrar (pide confirmación)", id.into(), ask, v, Cmd::DayDel(id.into()));
+        let hint = self.hint.clone();
+        b.connect_clicked(move |_| set_accent(&hint, Some("orange")));
+        b
+    }
+
+    /// `running`: si el reloj de la tarea actual está en marcha.
+    fn item(&self, item: &DayItem, running: bool) -> Widget {
+        let chip = |text: &str, cmd: Cmd| cmd_button("chip", text, &self.cmd, cmd);
+        match item {
+            DayItem::Task(t) => {
+                let ctl = gtk::Box::new(Orientation::Horizontal, 2);
+                let put = |icon: &str, tip: &str, cmd: Cmd| ctl.pack_start(&icon_button(icon, tip, &self.cmd, cmd), false, false, 0);
+                let mut more = Vec::new();
+                if t.current && running {
+                    put("media-playback-pause-symbolic", "Pausar", Cmd::DayToggle);
+                } else if !t.done {
+                    put("media-playback-start-symbolic", "Seguir con esta", Cmd::DayResume(t.id.clone()));
+                } else {
+                    more.push(chip("Seguir", Cmd::DayResume(t.id.clone())));
+                }
+                if t.current {
+                    put("emblem-ok-symbolic", "Terminar", Cmd::DayDone);
+                }
+                more.extend(t.url.iter().map(|u| chip("Abrir", Cmd::OpenWeb(u.clone()))));
+                ctl.pack_start(&self.trash(&t.id, &t.text), false, false, 0);
+                let accent = t.current.then_some(if running { "green" } else { "orange" });
+                let sub = task_sub(t, running);
+                self.unfold.wrap(&t.id, &more, |f| row("document-edit-symbolic", &t.text, &sub, accent, f, Some(ctl.upcast_ref())))
+            }
+            DayItem::Logged(m) => {
+                let more = [
+                    chip("− 5 min", Cmd::MeetAdjust(m.id.clone(), -5)),
+                    chip("+ 5 min", Cmd::MeetAdjust(m.id.clone(), 5)),
+                ];
+                let dur = crate::services::daytasks::fmt_dur(m.secs);
+                self.unfold.wrap(&m.id, &more, |f| row("x-office-calendar-symbolic", &m.text, &dur, None, f, Some(self.trash(&m.id, &m.text).upcast_ref())))
+            }
+            DayItem::Event(m) => {
+                let go = match (&m.log, &m.url) {
+                    (Some(id), _) => Some(chip("Registrar", Cmd::MeetLogEvent(id.clone()))),
+                    (_, Some(u)) => Some(chip("Entrar", Cmd::MeetJoin(u.clone()))),
+                    _ => None,
+                };
+                row("x-office-calendar-symbolic", &m.title, &m.sub, m.accent, None, go.as_ref().map(|b| b.upcast_ref())).upcast()
+            }
+            DayItem::Clickup(n, failed) => {
+                let sub = match (failed, n) {
+                    (true, _) => "no se pudo leer".into(),
+                    (_, 1) => "1 tarea".into(),
+                    (_, n) => format!("{n} tareas"),
+                };
+                let cmd = self.cmd.clone();
+                let go = Box::new(move || send(&cmd, Cmd::Go("clickup"))) as Box<dyn Fn()>;
+                let next = icon_image("go-next-symbolic", 16);
+                row("view-list-symbolic", "Elegir de ClickUp", &sub, failed.then_some("orange"), Some(go), Some(next.upcast_ref())).upcast()
+            }
+        }
     }
 }
 
-impl DayView {
-    /// Clic en la fila: abre la tarea en su servicio.
-    fn open(&self, url: &Option<String>) -> Option<Box<dyn Fn()>> {
-        let (cmd, url) = (self.cmd.clone(), url.clone()?);
-        Some(Box::new(move || send(&cmd, Cmd::OpenWeb(url.clone()))))
+/// Qué hará Intro con lo escrito.
+fn day_hint(text: &str) -> String {
+    use crate::services::daytasks::{fmt_dur, parse_meeting};
+    match parse_meeting(text) {
+        _ if text.trim().is_empty() => "Con duración, «Diseño 45 min», registra una reunión".into(),
+        Some((_, secs)) => format!("Intro registra una reunión de {}", fmt_dur(secs)),
+        None => "Intro empieza la tarea".into(),
     }
+}
+
+/// «en marcha · 45:00 hoy · proyecto»; las que no son la actual, solo el tiempo y el sitio.
+fn task_sub(t: &DayRow, running: bool) -> String {
+    let time = if t.current {
+        format!("{} · {} hoy", if running { "en marcha" } else { "en pausa" }, crate::fmt::fmt_secs(t.secs))
+    } else if t.secs > 0.0 {
+        format!("{} hoy", crate::services::daytasks::fmt_dur(t.secs))
+    } else {
+        (if t.done { "hecha" } else { "pendiente" }).into()
+    };
+    if t.place.is_empty() { time } else { format!("{time} · {}", t.place) }
 }
 
 impl View for DayView {
@@ -1804,64 +2015,90 @@ impl View for DayView {
         gtk::glib::idle_add_local_once(move || e.grab_focus());
     }
 
+    fn leave(&self) {
+        self.confirm.clear();
+    }
+
+    fn waiting(&self) -> bool {
+        self.confirm.pending(6).is_some()
+    }
+
     fn render(&self, c: &LiveCtx) {
-        // el tiempo cambia cada segundo: se actualiza en su sitio y la lista solo se rehace si cambia lo demás
-        let mut still = c.day.clone();
-        still.rows.iter_mut().for_each(|t| t.secs = 0.0);
-        still.clickup = None; // tiene su propia lista
-        let subs = &self.subs;
-        self.list.fill(still, |d, add| {
-            subs.borrow_mut().clear();
-            for t in &d.rows {
-                let on = t.current && d.running;
-                let ctl = gtk::Box::new(Orientation::Horizontal, 2);
-                let put = |icon: &str, tip: &str, cmd: Cmd| ctl.pack_start(&icon_button(icon, tip, &self.cmd, cmd), false, false, 0);
-                if on {
-                    put("media-playback-pause-symbolic", "Pausar", Cmd::DayToggle);
-                } else {
-                    put("media-playback-start-symbolic", "Seguir con esta", Cmd::DayResume(t.id.clone()));
-                }
-                if t.current {
-                    put("emblem-ok-symbolic", "Terminar", Cmd::DayDone);
-                }
-                put("edit-delete-symbolic", "Borrar", Cmd::DayDel(t.id.clone()));
-                let accent = t.current.then_some(if on { "green" } else { "orange" });
-                let r = row("document-edit-symbolic", &t.text, "", accent, self.open(&t.url), Some(ctl.upcast_ref()));
-                subs.borrow_mut().extend(find_dim(r.upcast_ref()));
-                add(r.upcast_ref());
+        if !self.waiting() {
+            self.hint.set_text(&day_hint(&self.entry.text()));
+            set_accent(&self.hint, None);
+        }
+        let d = &c.day;
+        let hours = crate::services::daytasks::total_text(d.total);
+        self.total.set_visible(hours.is_some());
+        match hours {
+            Some((total, parts)) => {
+                self.hours.set_text(&format!("{total} hoy"));
+                self.parts.set_text(&parts.join(" · "));
             }
-            if d.rows.is_empty() {
-                add(&empty("Aún no tienes tareas hoy"));
+            None => self.parts.hide(),
+        }
+        let [mut now, later, done] = d.groups();
+        self.now.set_visible(!now.is_empty());
+        self.done.set_visible(!done.is_empty());
+        self.later.area.set_visible(!later.is_empty() || d.meetings.is_some());
+        self.nothing.set_visible(now.is_empty() && later.is_empty() && done.is_empty() && d.meetings.is_none());
+        // el tiempo cambia cada segundo: se actualiza en su sitio y la lista solo se rehace si cambia lo demás
+        for i in &mut now {
+            if let DayItem::Task(t) = i {
+                t.secs = 0.0;
+            }
+        }
+        self.now_list.fill((now, d.running), |(rows, running), add| {
+            for i in rows {
+                let w = self.item(i, *running);
+                *self.live.borrow_mut() = find_dim(&w);
+                add(&w);
             }
         });
-        for (l, t) in self.subs.borrow().iter().zip(&c.day.rows) {
-            let state = match (t.done, t.current, c.day.running) {
-                (true, ..) => "hecha",
-                (_, true, true) => "en marcha",
-                (_, true, _) => "en pausa",
-                _ => "pendiente",
-            };
-            let mut sub = format!("{state} · {} hoy", crate::fmt::fmt_secs(t.secs));
-            if !t.place.is_empty() {
-                sub.push_str(&format!(" · {}", t.place));
-            }
+        if let (Some(l), Some(t)) = (self.live.borrow().as_ref(), d.rows.iter().find(|t| t.current)) {
+            let sub = task_sub(t, d.running);
             if l.text() != sub {
                 l.set_text(&sub);
             }
         }
-        self.click.set_visible(c.day.clickup.is_some());
+        self.later.sync.set_visible(d.meetings.is_some());
+        let (note, error, none) = d.meetings.as_ref().map_or(("", None, ""), |k| (k.note.as_str(), k.error.as_deref(), k.empty));
+        self.later.fill(later, note, error, none, |i| self.item(i, false));
+        self.done_list.fill(done, |rows, add| rows.iter().for_each(|i| add(&self.item(i, false))));
+    }
+}
+
+/// Tus tareas de ClickUp, para empezar una.
+struct ClickupView {
+    frame: Frame,
+    cmd: OnCmd,
+    tasks: Synced<ClickRow>,
+}
+
+impl ClickupView {
+    fn new(cmd: &OnCmd) -> Self {
+        let frame = Frame::new(cmd, "ClickUp", "day", None);
+        let tasks = Synced::new("TAREAS ABIERTAS", "Sincronizar ClickUp", cmd, Cmd::ClickupSync);
+        tasks.sync.show();
+        frame.add(&scroller(&tasks.area, 400));
+        Self { frame, cmd: cmd.clone(), tasks }
+    }
+}
+
+impl View for ClickupView {
+    frame!();
+
+    fn render(&self, c: &LiveCtx) {
+        self.tasks.area.set_visible(c.day.clickup.is_some());
         let Some(k) = &c.day.clickup else { return };
-        self.click_note.set_text(&k.note);
-        self.click_error.set_text(k.error.as_deref().unwrap_or_default());
-        self.click_error.set_visible(k.error.is_some());
-        self.click_list.fill((k.rows.clone(), k.empty), |(rows, none), add| {
-            for t in rows {
-                let go = icon_button("media-playback-start-symbolic", "Empezar", &self.cmd, Cmd::ClickupStart(t.id.clone()));
-                add(row("view-list-symbolic", &t.name, &t.sub, t.accent, self.open(&t.url), Some(go.upcast_ref())).upcast_ref());
-            }
-            if rows.is_empty() && !none.is_empty() {
-                add(&empty(none));
-            }
+        self.tasks.fill(k.rows.clone(), &k.note, k.error.as_deref(), k.empty, |t| {
+            let go = icon_button("media-playback-start-symbolic", "Empezar", &self.cmd, Cmd::ClickupStart(t.id.clone()));
+            let open = t.url.clone().map(|u| {
+                let cmd = self.cmd.clone();
+                Box::new(move || send(&cmd, Cmd::OpenWeb(u.clone()))) as Box<dyn Fn()>
+            });
+            row("view-list-symbolic", &t.name, &t.sub, t.accent, open, Some(go.upcast_ref())).upcast()
         });
     }
 }

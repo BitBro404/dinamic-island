@@ -162,11 +162,11 @@ fn cuota_de_la_app_de_escritorio() {
 }
 
 #[test]
-fn la_consulta_de_clickup_no_es_una_sesion_tuya() {
+fn las_consultas_de_la_isla_no_son_sesiones_tuyas() {
     let d = std::env::temp_dir().join(format!("isla-sesiones-{}", std::process::id()));
     let (root, proc) = (d.join("sessions"), d.join("proc"));
     std::fs::create_dir_all(&root).unwrap();
-    for (pid, args) in [(11, "claude\0--resume\0".to_string()), (12, format!("claude\0-p\0{}\0", isla_dinamica::services::clickup::TOOL))] {
+    for (pid, args) in [(11, "claude\0--resume\0".to_string()), (12, format!("claude\0-p\0{}\0", isla_dinamica::services::clickup::TOOL)), (13, format!("claude\0-p\0{}\0", isla_dinamica::services::meetings::TOOL))] {
         std::fs::create_dir_all(proc.join(pid.to_string())).unwrap();
         std::fs::write(proc.join(format!("{pid}/cmdline")), args).unwrap();
         std::fs::write(root.join(format!("{pid}.json")), format!(r#"{{"pid":{pid},"status":"busy","cwd":"/x/web"}}"#)).unwrap();

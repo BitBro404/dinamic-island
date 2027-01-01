@@ -2,6 +2,7 @@
 //! Espejo de `services/audio.py`, pero sin sondeo: `pactl subscribe` avisa de cada cambio.
 
 use crate::platform::audio::{parse_volume, read_command};
+use crate::services::audio_out::{self, Output};
 use crate::services::exec;
 use crate::services::privacy::{mic_users_from_json, pretty};
 use crate::services::runtime::command_exists;
@@ -44,6 +45,9 @@ pub struct Live {
     /// Ya se leyó el volumen al menos una vez.
     pub ready: bool,
     pub outputs: Vec<String>,
+    /// Salidas disponibles y la que está en uso.
+    pub sinks: Vec<Output>,
+    sink: String,
     pub mic: Vec<String>,
     pub call: Option<String>,
     pub call_since: Option<Instant>,
@@ -185,6 +189,8 @@ pub fn start(meter: &Arc<Meter>, wake: impl Fn() + Send + 'static) {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let change = if line.contains("on sink #") || line.contains("on server") {
                 Change::Volume
+            } else if line.contains("on card") {
+                Change::Volume // conectar unos auriculares
             } else if line.contains("sink-input") || line.contains("source-output") {
                 Change::Streams
             } else {
@@ -206,6 +212,13 @@ fn watch(meter: &Arc<Meter>, rx: &Receiver<Change>, wake: impl Fn()) {
     loop {
         if volume {
             read_volume(meter);
+            if read_sinks(meter) {
+                // escuchaba la salida anterior
+                if let Some(mut p) = probe.take() {
+                    let _ = p.kill();
+                    let _ = p.wait();
+                }
+            }
         }
         if streams {
             read_streams(meter);
@@ -258,6 +271,17 @@ fn read_volume(meter: &Meter) {
         live.volume = parse_volume(&out);
         live.ready = true;
     }
+}
+
+/// `true` si cambió la salida en uso.
+fn read_sinks(meter: &Meter) -> bool {
+    let (Some(text), Some(sink)) = (run(&["pactl", "list", "sinks"]), run(&["pactl", "get-default-sink"])) else {
+        return false;
+    };
+    let sinks = audio_out::parse(&text, sink.trim());
+    let mut live = meter.live();
+    live.sinks = sinks;
+    std::mem::replace(&mut live.sink, sink.trim().into()) != sink.trim()
 }
 
 fn read_streams(meter: &Meter) {

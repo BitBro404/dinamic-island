@@ -121,6 +121,7 @@ fn main() {
         }
         *señal.borrow_mut() = true;
         let config = Config::load(&config_path());
+        isla_dinamica::services::notifyd::set_dnd(config.extra.get("dnd").and_then(|v| v.as_bool()).unwrap_or(false));
         let mut core = CoreState::new();
         core.load_features(&config);
         let core = Rc::new(RefCell::new(core));

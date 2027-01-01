@@ -388,3 +388,30 @@ fn trm_pomodoro_bluetooth_y_unidades() {
     assert_eq!(n.text.as_deref(), Some("Bienvenido de vuelta, Ana"));
     assert_eq!(n.right.as_deref(), Some("45%"));
 }
+
+#[test]
+fn la_reunion_entra_con_un_clic_o_abre_mi_dia() {
+    use isla_dinamica::services::meetings::Meeting;
+    let mut s = sink();
+    let url = "https://meet.google.com/abc-defg-hij".to_string();
+    let m = Meeting { id: "a".into(), title: "Daily".into(), start: 1_799_071_200, end: 1_799_072_000, url: Some(url.clone()), ..Default::default() };
+    EventRouter::new(&mut s).meeting(&m, 1_799_071_080.0);
+    EventRouter::new(&mut s).meeting(&Meeting { url: None, ..m }, 1_799_071_080.0);
+    let n = &s.shown[0];
+    assert_eq!((n.title.as_deref(), n.body.as_deref()), (Some("Daily"), Some("en 2 min · clic para entrar")));
+    assert_eq!((&n.action, n.cat), (&Action::JoinMeeting(url), Some("call")));
+    assert!(n.app.as_deref().unwrap().starts_with("Reunión · ") && s.shown[1].app.as_deref().unwrap().starts_with("Evento · "));
+    assert_eq!(s.shown[1].action, Action::OpenDay);
+}
+
+#[test]
+fn al_terminar_la_reunion_un_clic_registra_y_sigue() {
+    use isla_dinamica::services::meetings::Meeting;
+    let mut s = sink();
+    let m = Meeting { id: "a".into(), title: "Retro".into(), ..Default::default() };
+    EventRouter::new(&mut s).meeting_over(&m, 1800.0, Some("Login"));
+    EventRouter::new(&mut s).meeting_over(&m, 1800.0, None);
+    assert_eq!(s.shown[0].body.as_deref(), Some("clic para registrar 30 min y seguir con «Login»"));
+    assert_eq!(s.shown[1].body.as_deref(), Some("clic para registrar 30 min"));
+    assert_eq!((&s.shown[0].action, s.shown[0].cat), (&Action::LogMeeting("a".into()), Some("call")));
+}

@@ -13,6 +13,7 @@ use crate::panel::{
 };
 use crate::platform::audio::step_argv;
 use crate::services::audiowatch::Meter;
+use crate::services::notifyd;
 use crate::services::runtime::{run_bg, volume_backend, Runtime};
 use crate::session::{self, LockEffect, LockGuard};
 use crate::ui::anim::Spring;
@@ -1349,6 +1350,13 @@ impl Islands {
                 self.runtime.borrow_mut().feature_changed(name, on);
                 self.update_all();
             }
+            Ui::Cmd(Cmd::Quick("dnd")) if notifyd::serving() => {
+                let on = !notifyd::dnd();
+                notifyd::set_dnd(on);
+                self.config.extra.insert("dnd".into(), on.into());
+                self.save_config();
+                self.runtime.borrow_mut().command(Cmd::Quick("dnd"));
+            }
             Ui::Cmd(Cmd::Timer(min)) => {
                 let mut core = self.core.borrow_mut();
                 match min {
@@ -1436,6 +1444,18 @@ impl Islands {
             }
             a @ Action::SnoozeReminder { .. } => a.apply(&mut *core),
             Action::None => {}
+            Action::JoinMeeting(u) => {
+                drop(core);
+                self.runtime.borrow_mut().command(Cmd::MeetJoin(u));
+            }
+            Action::LogMeeting(id) => {
+                drop(core);
+                self.runtime.borrow_mut().command(Cmd::MeetDone(id));
+            }
+            Action::OpenDay => {
+                drop(core);
+                win.inner.open("day");
+            }
             _ => {
                 drop(core);
                 win.inner.open("home");
