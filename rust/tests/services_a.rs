@@ -496,7 +496,7 @@ fn weather_parse_open_meteo() {
 
 mod tareas_del_dia {
     use isla_dinamica::dev::gitwatch::DayCommit;
-    use isla_dinamica::services::daytasks::{fmt_dur, summary, DayTasks};
+    use isla_dinamica::services::daytasks::{fmt_dur, parse_meeting, summary, DayTasks};
     use std::path::PathBuf;
 
     // mediodía UTC: ninguna zona horaria habitual cambia de fecha en los minutos que se prueban
@@ -584,6 +584,53 @@ mod tareas_del_dia {
     }
 
     #[test]
+    fn la_duracion_va_al_final_y_en_palabras() {
+        let min = |t: &str| parse_meeting(t).map(|(n, s)| (n, (s / 60.0).round() as i64));
+        for (text, name, m) in [
+            ("Diseño 45 min", "Diseño", 45), ("Daily 1 h 30 min", "Daily", 90), ("Daily 1h30", "Daily", 90), ("Cliente 1,5 h", "Cliente", 90),
+            ("Sprint 2 45 min", "Sprint 2", 45), ("Comité de 2 horas", "Comité", 120), ("Retro - 1 hora y 5 minutos", "Retro", 65), ("Uno a uno 20m", "Uno a uno", 20),
+        ] {
+            assert_eq!(min(text), Some((name.to_string(), m)), "{text}");
+        }
+        for bad in ["", "Diseño", "45 min", "Diseño 45", "Diseño 0 min", "Diseño 25 h", "Diseño 1 h 75 min", "Diseño 25 h 30 min", "Diseño 45 min tarde", "Diseño -5 min", "Diseño , h"] {
+            assert_eq!(min(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn registrar_corregir_y_sumar_reuniones() {
+        let p = dir("reuniones");
+        let mut d = DayTasks::load(&p);
+        d.start("Login", None, T0);
+        let t = pasa(&mut d, T0, 120);
+        assert!(d.log_meeting(None, "Diseño", 2700.0, t));
+        assert!(d.log_meeting(Some("ev1"), "Daily", 900.0, t));
+        assert!(!d.log_meeting(Some("ev1"), "Daily", 900.0, t), "una sola vez");
+        assert!(d.logged("ev1") && !d.logged("ev2"));
+        assert_eq!(d.totals(t), (120.0, 3600.0));
+        assert!(d.running() && d.current().unwrap().text == "Login", "registrar no toca la tarea en marcha");
+        let id = d.items.iter().find(|x| x.text == "Daily").unwrap().id.clone();
+        d.adjust(&id, 300.0, t);
+        assert_eq!(d.totals(t).1, 3900.0);
+        for _ in 0..9 {
+            d.adjust(&id, -300.0, t);
+        }
+        assert_eq!(d.totals(t).1, 2700.0 + 60.0, "nunca menos de un minuto");
+        let login = d.items[0].id.clone();
+        d.adjust(&login, 300.0, t);
+        assert_eq!(d.totals(t).0, 120.0, "solo se corrigen reuniones");
+        let s = summary(t, &d.items, &[], &[], &[]).unwrap();
+        assert!(s.ends_with("\nHoras: 48 min (tareas 2 min, reuniones 46 min)\nTareas\n- [en curso] Login · 2 min\nReuniones\n- Diseño · 45 min\n- Daily · 1 min"), "{s}");
+        // sigue ahí al reiniciar y mañana no cuenta
+        let mut d = DayTasks::load(&p);
+        assert_eq!(d.totals(t).1, 2760.0);
+        assert_eq!(d.totals(t + 86_400.0), (0.0, 0.0));
+        d.remove(&id, t);
+        assert!(!d.logged("ev1"), "borrada se puede volver a registrar");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
     fn la_medianoche_reparte_el_tiempo() {
         use gtk::glib::DateTime;
         let p = dir("medianoche");
@@ -659,7 +706,7 @@ mod tareas_del_dia {
         assert!(head.starts_with("Resumen · ") && head.contains("2026"), "{head}");
         assert_eq!(
             rest,
-            "Tareas\n- [hecha] Login · 2 min (opengym · fix/login)\n- [en curso] Isla · 1 min\n\
+            "Horas: 3 min (tareas 3 min)\nTareas\n- [hecha] Login · 2 min (opengym · fix/login)\n- [en curso] Isla · 1 min\n\
              Commits\n- isla: Rust: tarea (a1b2c3d)\nPR\n- fusionada: o/isla #12 Uno\n- abierta: o/isla #13 Dos"
         );
         // al día siguiente, lo que no se tocó no aparece

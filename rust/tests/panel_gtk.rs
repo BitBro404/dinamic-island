@@ -461,15 +461,16 @@ fn reuniones_en_mi_dia() {
     };
     assert!(!ver(&p).1.iter().any(|x| x == "CALENDARIO"));
     let meet = "https://meet.google.com/abc-defg-hij";
-    let con = MeetRow { title: "Daily".into(), sub: "09:00 – 09:15 · en 5 min".into(), accent: Some("orange"), url: Some(meet.into()) };
-    let sin = MeetRow { title: "Presencial".into(), ..Default::default() };
+    let con = MeetRow { title: "Daily".into(), sub: "09:00 – 09:15 · en 5 min".into(), accent: Some("orange"), url: Some(meet.into()), log: None };
+    let sin = MeetRow { title: "Presencial".into(), log: Some("ev2".into()), ..Default::default() };
     c.day.meetings = Some(MeetingsInfo { rows: vec![con, sin], note: "hace 3 min".into(), ..Default::default() });
     p.render(&c);
     let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
     let n = sent.clone();
     p.on_cmd(move |c| {
         n.borrow_mut().push(match c {
-            Cmd::OpenWeb(u) => u,
+            Cmd::MeetJoin(u) => u,
+            Cmd::MeetLogEvent(id) => id,
             Cmd::MeetingsSync => "sync".into(),
             _ => "otra".into(),
         })
@@ -481,17 +482,54 @@ fn reuniones_en_mi_dia() {
     assert_eq!(l.iter().filter(|x| *x == "Entrar").count(), 1, "{l:?}");
     for x in &b {
         let text = x.child().and_then(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string());
-        if text.as_deref() == Some("Entrar") || x.tooltip_text().is_some_and(|t| t == "Sincronizar calendario") {
+        if matches!(text.as_deref(), Some("Entrar" | "Registrar")) || x.tooltip_text().is_some_and(|t| t == "Sincronizar calendario") {
             x.clicked();
         }
     }
     let mut got = sent.borrow().clone();
     got.sort();
-    assert_eq!(got, [meet, "sync"]);
+    assert_eq!(got, ["ev2", meet, "sync"]);
     c.day.meetings = Some(MeetingsInfo { error: Some("Conecta Google Calendar".into()), empty: "No te quedan eventos hoy", ..Default::default() });
     p.render(&c);
     let l = ver(&p).1;
     assert!(["Conecta Google Calendar", "No te quedan eventos hoy"].iter().all(|t| l.iter().any(|x| x == t)), "{l:?}");
+}
+
+/// Horas del día: el total, lo registrado y sus botones.
+fn horas_en_mi_dia() {
+    use isla_dinamica::pages::data::{DayInfo, LoggedRow};
+    let mut c = ctx();
+    let p = Panel::new();
+    p.root.show_all();
+    p.go("day");
+    p.render(&c);
+    let ver = |p: &Panel| {
+        let mut l = Vec::new();
+        p.root.visible_child().iter().for_each(|w| visibles(w, &mut l));
+        l
+    };
+    assert!(!ver(&p).iter().any(|x| x.starts_with("Hoy ")), "sin horas no hay total");
+    c.day = DayInfo { logged: vec![LoggedRow { id: "7".into(), text: "Daily".into(), secs: 900.0 }], total: (14_400.0, 900.0), ..Default::default() };
+    p.render(&c);
+    let l = ver(&p);
+    for t in ["Hoy 4 h 15 min · tareas 4 h · reuniones 15 min", "REUNIONES DE HOY", "Daily", "15 min"] {
+        assert!(l.iter().any(|x| x == t), "falta «{t}»: {l:?}");
+    }
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let n = sent.clone();
+    p.on_cmd(move |c| {
+        n.borrow_mut().push(match c {
+            Cmd::MeetAdjust(id, m) => format!("{id} {m}"),
+            Cmd::DayDel(id) => format!("borrar {id}"),
+            _ => "otra".into(),
+        })
+    });
+    let mut b = Vec::new();
+    botones(p.root.upcast_ref(), &mut b);
+    for tip in ["5 min menos", "5 min más", "Borrar reunión"] {
+        b.iter().find(|x| x.tooltip_text().is_some_and(|t| t == tip)).unwrap_or_else(|| panic!("{tip}")).clicked();
+    }
+    assert_eq!(*sent.borrow(), ["7 -5", "7 5", "borrar 7"]);
 }
 
 /// Agentes: un bloque por agente con sus límites y todos sus tokens, también los de Claude.
@@ -735,6 +773,7 @@ fn main() {
         ("agentes_se_entienden", agentes_se_entienden),
         ("clickup_en_mi_dia", clickup_en_mi_dia),
         ("reuniones_en_mi_dia", reuniones_en_mi_dia),
+        ("horas_en_mi_dia", horas_en_mi_dia),
         ("tu_pr_no_se_puede_revisar", tu_pr_no_se_puede_revisar),
         ("apagar_pide_confirmacion", apagar_pide_confirmacion),
         ("la_barra_solo_se_anima_a_la_vista", la_barra_solo_se_anima_a_la_vista),

@@ -81,6 +81,8 @@ pub enum Action {
     },
     OpenDrive(String),
     StartPomo,
+    /// Entra a una videollamada; la tarea en marcha queda en pausa.
+    JoinMeeting(String),
     /// Abre «Mi día» en la isla.
     OpenDay,
     /// Abre la app que envió un aviso (solo si su `desktop-entry` coincide con su nombre).
@@ -95,7 +97,7 @@ impl Action {
         match self {
             Self::None | Self::OpenDay => {} // la página la abre la ventana
             Self::OpenUri(url) => sink.open_uri(url),
-            Self::OpenWeb(url) => sink.open_web(url),
+            Self::OpenWeb(url) | Self::JoinMeeting(url) => sink.open_web(url),
             Self::OpenGithub(url) => sink.open_github(url.as_deref()),
             Self::SnoozeReminder { text, minutes } => {
                 sink.snooze(text, *minutes);
@@ -393,7 +395,7 @@ impl<'a, S: EventSink + ?Sized> EventRouter<'a, S> {
         let hint = if m.url.is_some() { "clic para entrar" } else { "clic para ver Mi día" };
         let body = format!("{} · {hint}", when(m.start, now));
         let mut n = Notice::card("x-office-calendar-symbolic", &app, &m.title, &body);
-        n.action = m.url.clone().map_or(Action::OpenDay, Action::OpenWeb);
+        n.action = m.url.clone().map_or(Action::OpenDay, Action::JoinMeeting);
         n.cat = Some("call"); // también con la isla escondida
         self.show(30.0, n);
     }

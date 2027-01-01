@@ -1783,6 +1783,8 @@ struct DayView {
     entry: gtk::Entry,
     list: List<DayInfo>,
     subs: RefCell<Vec<Label>>,
+    total: Label,
+    logged: List<Vec<LoggedRow>>,
     meet: Synced<MeetRow>,
     click: Synced<ClickRow>,
 }
@@ -1802,16 +1804,40 @@ impl DayView {
                 send(&c, Cmd::DayStart(text));
             }
         });
+        let total = plain("", "subtitle");
+        total.set_xalign(0.0);
+        total.set_no_show_all(true);
+        frame.add(&total);
         frame.add(&entry);
         let list = List::new(2);
+        let held = vbox(2);
+        held.set_margin_top(8);
+        held.pack_start(&label("REUNIONES DE HOY", Some("section")), false, false, 0);
+        let meeting = gtk::Entry::new();
+        meeting.set_placeholder_text(Some("Reunión y duración: «Diseño 45 min»"));
+        let c = cmd.clone();
+        meeting.connect_activate(move |e| {
+            let text = e.text().trim().to_string();
+            // si falta la duración, el texto se queda para corregirlo
+            if crate::services::daytasks::parse_meeting(&text).is_some() {
+                e.set_text("");
+            }
+            if !text.is_empty() {
+                send(&c, Cmd::MeetLog(text));
+            }
+        });
+        held.pack_start(&meeting, false, false, 0);
+        let logged = List::new(2);
+        held.pack_start(&logged.area, false, false, 0);
         let meet = Synced::new("CALENDARIO", "Sincronizar calendario", cmd, Cmd::MeetingsSync);
         let click = Synced::new("CLICKUP", "Sincronizar ClickUp", cmd, Cmd::ClickupSync);
         let body = vbox(0);
         body.pack_start(&list.area, false, false, 0);
+        body.pack_start(&held, false, false, 0);
         body.pack_start(&meet.area, false, false, 0);
         body.pack_start(&click.area, false, false, 0);
         frame.add(&scroller(&body, 400));
-        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), meet, click }
+        Self { frame, cmd: cmd.clone(), entry, list, subs: RefCell::default(), total, logged, meet, click }
     }
 }
 
@@ -1836,6 +1862,7 @@ impl View for DayView {
         let mut still = c.day.clone();
         still.rows.iter_mut().for_each(|t| t.secs = 0.0);
         (still.clickup, still.meetings) = (None, None); // tienen su propia lista
+        (still.logged, still.total) = (Vec::new(), (0.0, 0.0));
         let subs = &self.subs;
         self.list.fill(still, |d, add| {
             subs.borrow_mut().clear();
@@ -1876,10 +1903,30 @@ impl View for DayView {
                 l.set_text(&sub);
             }
         }
+        let hours = crate::services::daytasks::total_text(c.day.total);
+        self.total.set_visible(hours.is_some());
+        if let Some((total, parts)) = hours {
+            self.total.set_text(&format!("Hoy {total} · {}", parts.join(" · ")));
+        }
+        self.logged.fill(c.day.logged.clone(), |rows, add| {
+            for m in rows {
+                let ctl = gtk::Box::new(Orientation::Horizontal, 2);
+                let put = |icon: &str, tip: &str, cmd: Cmd| ctl.pack_start(&icon_button(icon, tip, &self.cmd, cmd), false, false, 0);
+                put("list-remove-symbolic", "5 min menos", Cmd::MeetAdjust(m.id.clone(), -5));
+                put("list-add-symbolic", "5 min más", Cmd::MeetAdjust(m.id.clone(), 5));
+                put("edit-delete-symbolic", "Borrar reunión", Cmd::DayDel(m.id.clone()));
+                let dur = crate::services::daytasks::fmt_dur(m.secs);
+                add(row("x-office-calendar-symbolic", &m.text, &dur, None, None, Some(ctl.upcast_ref())).upcast_ref());
+            }
+        });
         self.meet.area.set_visible(c.day.meetings.is_some());
         if let Some(k) = &c.day.meetings {
             self.meet.fill(&k.rows, &k.note, k.error.as_deref(), k.empty, |m| {
-                let go = m.url.as_ref().map(|u| cmd_button("chip", "Entrar", &self.cmd, Cmd::OpenWeb(u.clone())));
+                let go = match (&m.log, &m.url) {
+                    (Some(id), _) => Some(cmd_button("chip", "Registrar", &self.cmd, Cmd::MeetLogEvent(id.clone()))),
+                    (_, Some(u)) => Some(cmd_button("chip", "Entrar", &self.cmd, Cmd::MeetJoin(u.clone()))),
+                    _ => None,
+                };
                 row("x-office-calendar-symbolic", &m.title, &m.sub, m.accent, None, go.as_ref().map(|b| b.upcast_ref())).upcast()
             });
         }

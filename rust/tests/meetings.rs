@@ -87,11 +87,19 @@ fn los_de_todo_el_dia_ni_cuentan_ni_avisan() {
 }
 
 #[test]
-fn hoy_muestra_lo_que_no_ha_terminado() {
+fn hoy_incluye_lo_que_ya_termino() {
     let day = |id: &str, from: i64, days: i64| Meeting { all_day: true, end: T0 + (from + days) * 86_400, ..meeting(id, T0 + from * 86_400) };
     let l = Meetings { items: vec![day("viaje", -1, 3), day("mañana", 1, 1), meeting("pasada", T0 - 7200), meeting("ahora", T0 - 600), meeting("luego", T0 + 600)] };
     let ids: Vec<_> = l.today(T0 as f64).map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["viaje", "ahora", "luego"]);
+    assert_eq!(ids, ["viaje", "pasada", "ahora", "luego"]);
+}
+
+#[test]
+fn de_una_reunion_solo_cuenta_lo_de_hoy() {
+    let night = isla_dinamica::services::daytasks::midnight(T0 as f64);
+    let m = Meeting { end: night + 1800, ..meeting("a", night - 1800) };
+    assert_eq!(m.secs_today(T0 as f64), 1800.0);
+    assert_eq!(meeting("b", T0).secs_today(T0 as f64 + 7200.0), 1800.0);
 }
 
 #[test]

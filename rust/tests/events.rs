@@ -399,7 +399,7 @@ fn la_reunion_entra_con_un_clic_o_abre_mi_dia() {
     EventRouter::new(&mut s).meeting(&Meeting { url: None, ..m }, 1_799_071_080.0);
     let n = &s.shown[0];
     assert_eq!((n.title.as_deref(), n.body.as_deref()), (Some("Daily"), Some("en 2 min · clic para entrar")));
-    assert_eq!((&n.action, n.cat), (&Action::OpenWeb(url), Some("call")));
+    assert_eq!((&n.action, n.cat), (&Action::JoinMeeting(url), Some("call")));
     assert!(n.app.as_deref().unwrap().starts_with("Reunión · ") && s.shown[1].app.as_deref().unwrap().starts_with("Evento · "));
     assert_eq!(s.shown[1].action, Action::OpenDay);
 }

@@ -337,6 +337,10 @@ pub struct DayInfo {
     pub rows: Vec<DayRow>,
     /// `None` con la función apagada.
     pub clickup: Option<ClickupInfo>,
+    /// Reuniones registradas hoy.
+    pub logged: Vec<LoggedRow>,
+    /// Segundos de hoy: (tareas, reuniones).
+    pub total: (f64, f64),
     pub meetings: Option<MeetingsInfo>,
 }
 
@@ -361,12 +365,21 @@ pub struct ClickupInfo {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoggedRow {
+    pub id: String,
+    pub text: String,
+    pub secs: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeetRow {
     pub title: String,
     pub sub: String,
     pub accent: Option<&'static str>,
     /// Para entrar.
     pub url: Option<String>,
+    /// Ya terminó: el evento que se puede registrar.
+    pub log: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

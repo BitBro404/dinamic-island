@@ -122,13 +122,18 @@ impl Meeting {
     pub fn kind(&self) -> &'static str {
         if self.url.is_some() { "Reunión" } else { "Evento" }
     }
+
+    /// Lo que dura dentro del día de hoy.
+    pub fn secs_today(&self, now: f64) -> f64 {
+        (self.end - self.start.max(midnight(now))) as f64
+    }
 }
 
 impl Meetings {
-    /// Lo de hoy que no ha terminado, aunque empezara antes.
+    /// Lo de hoy, aunque empezara antes o ya terminara.
     pub fn today(&self, now: f64) -> impl Iterator<Item = &Meeting> {
         let today = day(now); // AAAA-MM-DD se compara como texto
-        self.items.iter().filter(move |m| m.end as f64 > now && day(m.start as f64) <= today)
+        self.items.iter().filter(move |m| m.end > midnight(now) && day(m.start as f64) <= today)
     }
 
     /// La que está por empezar o acaba de hacerlo.

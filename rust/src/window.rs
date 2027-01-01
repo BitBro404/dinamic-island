@@ -1444,6 +1444,10 @@ impl Islands {
             }
             a @ Action::SnoozeReminder { .. } => a.apply(&mut *core),
             Action::None => {}
+            Action::JoinMeeting(u) => {
+                drop(core);
+                self.runtime.borrow_mut().command(Cmd::MeetJoin(u));
+            }
             Action::OpenDay => {
                 drop(core);
                 win.inner.open("day");

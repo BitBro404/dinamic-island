@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::core::{ArtState, AudioSnapshot, CoreState, PomoSnapshot, PrivacySnapshot, WeatherNow};
 use crate::events::{EventRouter, EventSink, Notice, Soon};
 use crate::fmt::fecha_actual;
-use crate::pages::data::{BtDevice, ClickRow, ClickupInfo, MeetRow, MeetingsInfo, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
+use crate::pages::data::{BtDevice, ClickRow, ClickupInfo, LoggedRow, MeetRow, MeetingsInfo, DayInfo, DayRow, FxInfo, PomoInfo, ToolsInfo, ReminderRow, WeatherData, WeatherInfo, WifiNet};
 use crate::services::weather;
 use crate::services::agents;
 use crate::services::longcmd;
@@ -1646,6 +1646,30 @@ impl Runtime {
             }
             Cmd::ClickupSync => self.refresh_clickup(true),
             Cmd::MeetingsSync => self.refresh_meetings(true),
+            Cmd::MeetJoin(url) => {
+                // si no, ese rato contaría como tarea y como reunión
+                self.day.pause(epoch());
+                self.core.borrow_mut().open_web(&url);
+                self.publish_tools();
+            }
+            Cmd::MeetLog(text) => match daytasks::parse_meeting(&text) {
+                Some((name, secs)) => {
+                    self.day.log_meeting(None, &name, secs, epoch());
+                    self.publish_tools();
+                }
+                None => self.aviso(4.0, "dialog-information-symbolic", "Falta la duración: «Diseño 45 min»", None),
+            },
+            Cmd::MeetLogEvent(id) => {
+                let now = epoch();
+                if let Some(m) = self.meetings.list.items.iter().find(|m| m.id == id) {
+                    self.day.log_meeting(Some(&id), &m.title, m.secs_today(now), now);
+                    self.publish_tools();
+                }
+            }
+            Cmd::MeetAdjust(id, mins) => {
+                self.day.adjust(&id, f64::from(mins) * 60.0, epoch());
+                self.publish_tools();
+            }
             Cmd::DayCopy => self.copy_day(),
             Cmd::Copy(text) => {
                 gio::spawn_blocking(move || copy_text(&text));
@@ -1977,10 +2001,11 @@ impl Runtime {
             current: Some(&t.id) == current,
             url: t.url.clone(),
         };
-        let tasks = self.day.today(now);
+        let (meets, tasks): (Vec<_>, Vec<_>) = self.day.today(now).into_iter().partition(|t| t.is_meeting());
+        let logged = meets.iter().rev().map(|t| LoggedRow { id: t.id.clone(), text: t.text.clone(), secs: t.secs_on(&today) }).collect();
         let clickup = self.core.borrow().is_feature("clickup").then(|| self.clickup_info(&tasks, now));
         let meetings = self.core.borrow().is_feature("meetings").then(|| self.meetings_info(now));
-        DayInfo { running: self.day.running(), rows: tasks.into_iter().map(row).collect(), clickup, meetings }
+        DayInfo { running: self.day.running(), rows: tasks.into_iter().map(row).collect(), clickup, meetings, logged, total: self.day.totals(now) }
     }
 
     /// (proyecto, rama) en los que trabajas ahora.
@@ -2063,12 +2088,13 @@ impl Runtime {
         let f = &self.meetings;
         let h24 = self.core.borrow().clock24();
         let row = |m: &meetings::Meeting| {
-            let near = !m.all_day && m.start as f64 - now <= meetings::BEFORE;
+            let over = !m.all_day && m.end as f64 <= now;
+            let near = !m.all_day && !over && m.start as f64 - now <= meetings::BEFORE;
             let hours = format!("{} – {}", crate::fmt::hm(m.start as f64, h24), crate::fmt::hm(m.end as f64, h24));
-            let sub = if m.all_day { "Todo el día".into() } else if near { format!("{hours} · {}", meetings::when(m.start, now)) } else { hours };
-            MeetRow { title: m.title.clone(), sub, accent: near.then_some("orange"), url: m.url.clone() }
+            let sub = if m.all_day { "Todo el día".into() } else if over { format!("{hours} · terminó") } else if near { format!("{hours} · {}", meetings::when(m.start, now)) } else { hours };
+            MeetRow { title: m.title.clone(), sub, accent: near.then_some("orange"), url: m.url.clone().filter(|_| !over), log: over.then(|| m.id.clone()) }
         };
-        let rows = f.list.today(now).map(row);
+        let rows = f.list.today(now).filter(|m| !self.day.logged(&m.id)).map(row);
         MeetingsInfo {
             rows: rows.collect(),
             near: f.list.near(now).cloned(),

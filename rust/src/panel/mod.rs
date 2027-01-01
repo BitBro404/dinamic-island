@@ -74,6 +74,14 @@ pub enum Cmd {
     ClickupStart(String),
     ClickupSync,
     MeetingsSync,
+    /// Entra a la videollamada y pone en pausa la tarea en marcha.
+    MeetJoin(String),
+    /// Registra una reunión escrita a mano: «Diseño 45 min».
+    MeetLog(String),
+    /// Registra un evento del calendario que ya terminó.
+    MeetLogEvent(String),
+    /// Suma o quita minutos a una reunión registrada.
+    MeetAdjust(String, i32),
     /// Copia el resumen de hoy.
     DayCopy,
     Copy(String),
