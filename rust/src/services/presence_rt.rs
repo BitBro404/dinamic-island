@@ -9,7 +9,9 @@ use crate::identity::schedule::WallTime;
 use crate::identity::verifier::{Face, Identity, IdentityCheck};
 use crate::platform::chain::Tools;
 use crate::platform::desktop::Desktop;
+use crate::services::audiowatch::tied;
 use crate::services::exec;
+use crate::services::runtime::command_exists;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -268,14 +270,12 @@ pub fn idle_due(running: Option<u32>, after: u32, failed: Option<Duration>) -> b
 /// Inactividad con swayidle; reinicia el proceso cuando cambia el umbral.
 fn idle_watch(after: u32, tx: Sender<PCmd>) -> Option<std::process::Child> {
     let argv = crate::platform::idle::command_owned(after);
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .env("PATH", exec::SAFE_PATH)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    // `tied` lo lanza a través de setpriv: que falte no se nota al lanzarlo
+    if !command_exists(&argv[0]) {
+        return None;
+    }
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut child = tied(&argv).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
     let out = child.stdout.take()?;
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {

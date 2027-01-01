@@ -81,6 +81,5 @@ Pruebas: 328 de Rust y 12 casos de GTK. La suite de Python (495) pasa con `pytho
 
 ## Pendiente
 
-- Al cerrar la isla con una señal queda vivo su `swayidle`.
 - El bloqueo por ausencia necesita `swayidle`, `python3-opencv`, `opencv-data` y `python3-gi-cairo`; ya instalados en
   este equipo. Falta confirmar un bloqueo completo por ausencia real.
