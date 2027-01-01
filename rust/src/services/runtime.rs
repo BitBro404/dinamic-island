@@ -526,7 +526,10 @@ impl Runtime {
         me.borrow_mut().presence_start();
         Self::notify_start(me);
         if let Some(bus) = me.borrow().bus.clone() {
-            glib::MainContext::default().spawn_local(notifyd::start(bus, notifyd::GRACE));
+            glib::MainContext::default().spawn_local(async move {
+                let wait = notifyd::grace(notifyd::plasma_age(&bus).await);
+                notifyd::start(bus, wait).await;
+            });
         }
         me.borrow_mut().check_agents();
         me.borrow_mut().refresh_agents(false);

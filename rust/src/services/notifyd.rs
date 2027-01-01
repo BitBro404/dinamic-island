@@ -12,7 +12,9 @@ pub const NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
 const BUS: &str = "org.freedesktop.DBus";
 /// Plasma no toma el nombre si ya tiene dueño: al iniciar sesión se le deja ir primero.
-pub const GRACE: Duration = Duration::from_secs(30);
+const GRACE: Duration = Duration::from_secs(30);
+/// Edad a la que Plasma ya ha cargado sus complementos: si no atiende, no va a hacerlo.
+const SETTLED: f64 = 60.0;
 /// Lo que dura la tarjeta de un aviso.
 const SHOWN: Duration = Duration::from_secs(9);
 const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
@@ -74,6 +76,19 @@ impl Ids {
 pub fn may_serve(owned: bool, activatable: bool, kde: bool) -> bool {
     // en Plasma el nombre siempre es activable, pero solo por un programa que espera a que alguien lo tome
     !owned && (kde || !activatable)
+}
+
+/// Espera antes de tomar el servicio, según los segundos que lleva abierto Plasma.
+pub fn grace(plasma_age: Option<f64>) -> Duration {
+    if plasma_age.is_some_and(|s| s >= SETTLED) { Duration::ZERO } else { GRACE }
+}
+
+pub async fn plasma_age(bus: &DBusConnection) -> Option<f64> {
+    let args = ("org.kde.plasmashell",).to_variant();
+    let method = "GetConnectionUnixProcessID";
+    let r = bus.call_future(Some(BUS), "/org/freedesktop/DBus", BUS, method, Some(&args), None, DBusCallFlags::NONE, 2000);
+    let pid = r.await.ok()?.child_value(0).get::<u32>()?;
+    Some(crate::services::runtime::epoch() - crate::dev::servers::started(pid)?)
 }
 
 async fn names(bus: &DBusConnection, method: &str) -> Option<Vec<String>> {

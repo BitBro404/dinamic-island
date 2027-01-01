@@ -3,7 +3,7 @@
 use gtk::gio::{self, DBusCallFlags, DBusConnection, DBusConnectionFlags};
 use gtk::glib::{self, ToVariant, Variant};
 use isla_dinamica::core::{CoreState, PomoSnapshot};
-use isla_dinamica::services::notifyd::{may_serve, serving, start, Ids, NAME, PATH};
+use isla_dinamica::services::notifyd::{grace, may_serve, serving, start, Ids, NAME, PATH};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,6 +26,13 @@ fn solo_atiende_si_no_hay_nadie() {
     assert!(may_serve(false, false, false));
     assert!(!may_serve(false, true, false), "mako o dunst arrancan con el primer aviso");
     assert!(!may_serve(true, true, true) && !may_serve(true, false, false));
+}
+
+#[test]
+fn solo_espera_si_plasma_acaba_de_abrirse() {
+    assert!(grace(Some(5.0)) > Duration::ZERO);
+    assert!(grace(None) > Duration::ZERO, "aún no ha arrancado");
+    assert_eq!(grace(Some(600.0)), Duration::ZERO);
 }
 
 #[test]

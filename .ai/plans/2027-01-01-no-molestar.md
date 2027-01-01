@@ -40,7 +40,8 @@ Botones de acción dentro de las tarjetas, sonidos, horario y lista de apps perm
 
 ## Hallado al hacerlo
 
-- Plasma no quita el nombre a otro servidor ni lo recupera después. Por eso la isla espera 30 s al arrancar. Si se
+- Plasma no quita el nombre a otro servidor ni lo recupera después. Por eso la isla espera 30 s al arrancar,
+  salvo que Plasma lleve abierto más de un minuto. Si se
   añade «Notificaciones» al panel con la isla abierta, hay que cerrar la sesión y volver a entrar.
 - Solo se atiende si el nombre no lo activaría otro programa (mako, dunst). En KDE siempre es activable, pero por
   `plasma_waitforname`, que solo espera.
