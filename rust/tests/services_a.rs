@@ -697,3 +697,28 @@ fn los_puertos_se_miran_menos_con_la_isla_plegada() {
     let s = Duration::from_secs;
     assert!(scan_due(s(4), true) && !scan_due(s(4), false) && scan_due(s(20), false) && !scan_due(s(1), true));
 }
+
+#[test]
+fn los_procesos_atados_mueren_con_quien_los_lanzo() {
+    use isla_dinamica::services::audiowatch::tied;
+    use std::time::{Duration, Instant};
+    if !std::path::Path::new("/usr/bin/setpriv").exists() {
+        return;
+    }
+    // el aviso del kernel va por hilo: al acabar el que lo lanzó, el proceso recibe TERM
+    let mut child = std::thread::spawn(|| {
+        let child = tied(&["sleep", "30"]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        child
+    })
+    .join()
+    .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(5) {
+            child.kill().unwrap();
+            panic!("sigue vivo");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
