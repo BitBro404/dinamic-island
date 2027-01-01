@@ -67,11 +67,14 @@ pub fn size() -> Size {
     SIZE.get()
 }
 
-/// Talla `key` (lo desconocido es «compacto»); un tema flotante no necesita sitio para la esquina cóncava.
+/// Talla `key` (lo desconocido es «compacto»), crecida según la letra, que se fija antes; un tema flotante no necesita sitio para la esquina cóncava.
 pub fn set_size(key: &str, floating: bool) {
     let mut s = *SIZES.iter().find(|s| s.key == key).unwrap_or(&SIZES[1]);
     if floating {
         s.gap = FLOAT;
+    }
+    for px in [&mut s.h, &mut s.bub, &mut s.side, &mut s.panel, &mut s.card, &mut s.pad, &mut s.icon] {
+        *px = crate::ui::font::grown(*px);
     }
     SIZE.set(s);
 }

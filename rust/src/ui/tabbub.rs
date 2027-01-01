@@ -39,7 +39,8 @@ fn text_w(t: &str) -> f64 {
 
 /// (a lo largo de la pestaña, cuánto cuelga) de la burbuja `i`.
 pub fn slot(style: &str, a: &Activity, i: usize, vertical: bool) -> (f64, f64) {
-    match style {
+    let g = crate::ui::font::grow();
+    let (l, d) = match style {
         "A" => (24.0, 16.0),
         "B" => (20.0, 24.0),
         "C" => (22.0, [22.0, 30.0, 18.0][i % 3]),
@@ -50,7 +51,8 @@ pub fn slot(style: &str, a: &Activity, i: usize, vertical: bool) -> (f64, f64) {
             Some(t) => (26.0 + text_w(&t), 18.0),
             None => (24.0, 18.0),
         },
-    }
+    };
+    (l * g, d * g)
 }
 
 /// Rectángulo (x, y, ancho, alto).

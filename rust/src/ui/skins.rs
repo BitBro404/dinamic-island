@@ -420,7 +420,7 @@ pub fn current() -> Skin {
 pub fn apply(skin: Skin) {
     use gtk::prelude::CssProviderExt;
     PROVIDER.with(|p| {
-        let _ = p.load_from_data((css_for(&skin) + crate::ui::style::size().css() + squares(&skin)).as_bytes());
+        let _ = p.load_from_data(crate::ui::font::css(&(css_for(&skin) + crate::ui::style::size().css() + squares(&skin))).as_bytes());
         if let Some(screen) = gtk::gdk::Screen::default() {
             gtk::StyleContext::add_provider_for_screen(
                 &screen,

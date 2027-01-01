@@ -3,7 +3,7 @@
 use isla_dinamica::core::{AudioSnapshot, CoreState};
 use isla_dinamica::pages::data::Battery;
 use isla_dinamica::panel::{
-    collapse_page, live_ctx, panel_size, scroll_delta, stack_request, tap_page,
+    collapse_page, live_ctx, panel_height, panel_width, scroll_delta, stack_request, tap_page,
 };
 
 #[test]
@@ -35,9 +35,15 @@ fn rueda_solo_en_compacta_o_tarjeta() {
 }
 
 #[test]
-fn panel_de_460_y_como_mucho_580_de_alto() {
-    assert_eq!(panel_size(300), (460, 300));
-    assert_eq!(panel_size(900), (460, 580));
+fn panel_cabe_en_la_pantalla_y_crece_con_la_letra() {
+    use isla_dinamica::ui::{font, style};
+    assert_eq!((panel_width(300), panel_height(300, 1080)), (460, 300));
+    assert_eq!((panel_width(500), panel_height(900, 1080), panel_height(900, 800)), (500, 864, 640));
+    font::set("", 150, 0);
+    style::set_size("actual", false);
+    assert_eq!(panel_width(300), 690);
+    font::set("", 100, 0);
+    style::set_size("actual", false);
 }
 
 #[test]

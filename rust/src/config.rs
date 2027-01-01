@@ -291,6 +291,12 @@ impl Config {
         self.extra.get("bar_width").and_then(Value::as_u64).map_or(crate::ui::bars::WIDTH.2, |v| v.min(99) as u32)
     }
 
+    /// Letra propia (`ui::font`): familia, tamaño en % y cuánto cambia el grosor.
+    pub fn font(&self) -> (&str, u32, i32) {
+        let n = |k: &str, d: i64| self.extra.get(k).and_then(Value::as_i64).unwrap_or(d).clamp(-999, 999);
+        (self.text("font", ""), n("font_scale", 100).max(0) as u32, n("font_weight", 0) as i32)
+    }
+
     /// Colores primario y secundario propios; sin ellos, o si no son `#rrggbb`, los del tema.
     pub fn colors(&self) -> crate::ui::skins::Own {
         ["primary", "secondary"].map(|k| crate::ui::skins::parse(self.text(k, "")))

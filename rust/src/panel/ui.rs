@@ -7,6 +7,7 @@ use crate::pages::Page;
 use crate::panel::pages::{self, act_button, View};
 use crate::panel::Cmd;
 use crate::services::quick::Quick;
+use crate::services::backlight;
 use crate::ui::bars::Bar;
 use crate::ui::draw::{Spectrum, WeatherIcon};
 use crate::ui::pill_view::{media_buttons, set_play_icon, MediaCallback};
@@ -70,6 +71,8 @@ pub struct HomeView {
     vol_text: Label,
     /// La barra se mueve por programa: no reenviar el valor.
     vol_lock: Rc<Cell<bool>>,
+    /// Fila, barra y texto del brillo; oculta si la pantalla no lo tiene.
+    bright: (gtk::Box, Scale, Label),
     grid: Grid,
     tiles: Vec<Tile>,
     /// Casillas colocadas ahora en la rejilla.
@@ -149,6 +152,31 @@ impl HomeView {
         vol.pack_start(&scale, true, true, 0);
         vol.pack_start(&vol_text, false, false, 0);
         root.pack_start(&vol, false, false, 0);
+
+        let bright = gtk::Box::new(Orientation::Horizontal, 8);
+        let bright_icon = icon_image("display-brightness-symbolic", 0);
+        // misma columna que el botón de silenciar
+        let col = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        col.add_widget(&mute);
+        col.add_widget(&bright_icon);
+        let bright_scale = Scale::with_range(Orientation::Horizontal, (backlight::MIN * 100.0).round(), 100.0, 1.0);
+        bright_scale.set_draw_value(false);
+        bright_scale.set_tooltip_text(Some("Brillo de la pantalla"));
+        let (cb, lock) = (cmd.clone(), vol_lock.clone());
+        bright_scale.connect_value_changed(move |s| {
+            if !lock.get() {
+                (cb.borrow())(Cmd::Brightness(s.value() / 100.0));
+            }
+        });
+        let bright_text = plain("", "time-small");
+        bright_text.set_width_chars(4);
+        bright.pack_start(&bright_icon, false, false, 0);
+        bright.pack_start(&bright_scale, true, true, 0);
+        bright.pack_start(&bright_text, false, false, 0);
+        bright.show_all();
+        bright.set_no_show_all(true);
+        bright.hide();
+        root.pack_start(&bright, false, false, 0);
 
         let grid = Grid::new();
         grid.set_column_homogeneous(true);
@@ -264,6 +292,7 @@ impl HomeView {
             scale,
             vol_text,
             vol_lock,
+            bright: (bright, bright_scale, bright_text),
             grid,
             tiles,
             shown: RefCell::default(),
@@ -416,6 +445,16 @@ impl HomeView {
 
     /// Estado de las casillas; las que este equipo no tiene no se colocan.
     pub fn set_quick(&self, q: &Quick) {
+        let (row, scale, text) = &self.bright;
+        row.set_visible(q.brightness.is_some());
+        if let Some(v) = q.brightness {
+            if !scale.has_grab() {
+                self.vol_lock.set(true);
+                scale.set_value((v * 100.0).round());
+                self.vol_lock.set(false);
+            }
+            text.set_text(&format!("{:.0}%", v * 100.0));
+        }
         let s = self.state.borrow();
         let on = |v: Option<bool>, yes: &str| {
             let text = if v == Some(true) { yes } else { "" };
@@ -498,8 +537,13 @@ impl Panel {
         let on_cmd: OnCmd = Rc::new(RefCell::new(Box::new(|_| {})));
         let home = HomeView::new(&on_cmd);
         // el stack muestra la primera página visible: Inicio tiene que estarlo ya, o asoma Wi-Fi
-        home.root.show_all();
-        root.add_named(&home.root, "home");
+        // se desplaza si no cabe: letra grande o pantalla baja
+        let sw = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        sw.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        sw.set_propagate_natural_height(true);
+        sw.add(&home.root);
+        sw.show_all();
+        root.add_named(&sw, "home");
         let mut views = pages::all(&on_cmd);
         views.extend(pages::tools(&on_cmd));
         views.extend(pages::dev(&on_cmd));

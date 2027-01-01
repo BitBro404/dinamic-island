@@ -37,6 +37,12 @@ pub enum Cmd {
     /// Color propio en `#rrggbb`; vacío, el del tema.
     Primary(String),
     Secondary(String),
+    /// Letra: familia (vacía, la del tema), tamaño en % y grosor.
+    FontFamily(String),
+    FontScale(u32),
+    FontWeight(i32),
+    /// Brillo de la pantalla, de 0 a 1.
+    Brightness(f64),
     /// Estilo de las burbujas de la pestaña (A–E).
     TabBubbles(&'static str),
     Feature(&'static str, bool),
@@ -193,9 +199,14 @@ pub fn scroll_delta(view: &str, dir: i32) -> Option<i32> {
     matches!(view, "compact" | "note" | "media" | "card").then_some(if dir >= 0 { 5 } else { -5 })
 }
 
-/// Tamaño del panel: ancho fijo y alto natural con tope de 580 (`_pill_expanded`).
-pub fn panel_size(natural_h: i32) -> (i32, i32) {
-    (style::size().panel, natural_h.min(580))
+/// Ancho del panel: el de la talla, o el de la página abierta si su letra no cabe.
+pub fn panel_width(min_w: i32) -> i32 {
+    style::size().panel.max(min_w)
+}
+
+/// Alto natural con tope en el 80 % de la pantalla; lo que no quepa se desplaza.
+pub fn panel_height(natural_h: i32, screen_h: i32) -> i32 {
+    natural_h.min(screen_h * 4 / 5)
 }
 
 /// Tamaño pedido al `Stack`: el marco menos lo que ocupan las burbujas.

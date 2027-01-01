@@ -242,7 +242,7 @@ impl BubbleBar {
                 let name = a.icon.as_deref().unwrap_or("dialog-information-symbolic");
                 img.set_from_icon_name(Some(&crate::ui::widgets::icon_name(name)), gtk::IconSize::Menu);
                 // en una burbuja pequeña solo cabe el número
-                img.set_visible(style::size().bub >= style::BUB);
+                img.set_visible(style::size().key == "actual");
                 set_accent(img, a.accent.as_deref());
                 txt.set_text(t);
                 st.set_visible_child_name("badge");

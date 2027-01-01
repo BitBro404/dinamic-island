@@ -33,6 +33,8 @@ pub struct Quick {
     pub awake: Option<bool>,
     /// Cuidado de batería: encendido y tope.
     pub charge: Option<(bool, u32)>,
+    /// Brillo de la pantalla, de 0 a 1.
+    pub brightness: Option<f64>,
 }
 
 const PROPS: &str = "org.freedesktop.DBus.Properties";
@@ -254,6 +256,7 @@ fn charge_device(sys: &DBusConnection) -> Option<String> {
 pub fn read() -> Quick {
     let mut q = Quick {
         airplane: airplane(),
+        brightness: crate::services::backlight::current(),
         // shortcut: gammastep y redshift sin casilla. Plasma mantiene al día esta clave de GNOME
         dark: setting(INTERFACE, "color-scheme").map(|s| s.string("color-scheme") == "prefer-dark"),
         awake: Some(AWAKE.lock().unwrap_or_else(|e| e.into_inner()).is_some()),

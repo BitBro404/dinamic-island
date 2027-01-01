@@ -10,6 +10,7 @@ use crate::panel::Cmd;
 use crate::ui::bars::{self, Bar};
 use crate::ui::draw::Spark;
 use crate::ui::paint::paint_body;
+use crate::ui::font;
 use crate::ui::skins::{self, notch_path, round_path, skin_for, THEMES};
 use crate::ui::widgets::{button, icon_image, label, set_accent, set_class};
 use gtk::gio;
@@ -991,6 +992,7 @@ struct ThemesView {
     groups: [Vec<(&'static str, gtk::Button)>; 4],
     /// Primario y secundario.
     colors: [ColorPick; 2],
+    font: FontPick,
     width: gtk::Scale,
     lock: Rc<Cell<bool>>,
     dark: Rc<Cell<bool>>,
@@ -1127,6 +1129,111 @@ impl ColorPick {
     }
 }
 
+/// Letra: tamaño, grosor y cualquier fuente instalada.
+struct FontPick {
+    less: gtk::Button,
+    more: gtk::Button,
+    percent: gtk::Label,
+    weights: Vec<gtk::Button>,
+    theme: gtk::Button,
+    now: gtk::Label,
+}
+
+impl FontPick {
+    fn new(body: &gtk::Box, cmd: &OnCmd) -> Self {
+        body.pack_start(&label("LETRA", Some("section")), false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        line.pack_start(&label("Tamaño", Some("subtitle")), true, true, 0);
+        // botones y no una barra: el panel crece con cada cambio y se movería bajo el ratón
+        let step = |text: &str, tip: &str, up: bool| {
+            let b = button("chip", Some(text), Some(tip));
+            let cmd = cmd.clone();
+            b.connect_clicked(move |_| {
+                let (min, max, by) = font::SCALE;
+                let p = font::current().percent;
+                send(&cmd, Cmd::FontScale(if up { (p + by).min(max) } else { p.saturating_sub(by).max(min) }));
+            });
+            b
+        };
+        let (less, more) = (step("A−", "Letra más pequeña", false), step("A+", "Letra más grande", true));
+        let percent = label("", Some("subtitle"));
+        percent.set_width_chars(6);
+        percent.set_xalign(0.5);
+        line.pack_start(&less, false, false, 0);
+        line.pack_start(&percent, false, false, 0);
+        line.pack_start(&more, false, false, 0);
+        body.pack_start(&line, false, false, 0);
+
+        let line = gtk::Box::new(Orientation::Horizontal, 5);
+        line.set_homogeneous(true);
+        let weights = font::WEIGHTS
+            .iter()
+            .map(|&(w, name)| {
+                let b = button("chip", Some(name), None);
+                let cmd = cmd.clone();
+                b.connect_clicked(move |_| send(&cmd, Cmd::FontWeight(w)));
+                line.pack_start(&b, true, true, 0);
+                b
+            })
+            .collect();
+        body.pack_start(&line, false, false, 0);
+
+        let now = label("", Some("dim small"));
+        body.pack_start(&now, false, false, 0);
+        let line = gtk::Box::new(Orientation::Horizontal, 8);
+        let theme = button("chip", Some("Del tema"), None);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Buscar fuente"));
+        entry.set_width_chars(12);
+        line.pack_start(&theme, false, false, 0);
+        line.pack_start(&entry, true, true, 0);
+        body.pack_start(&line, false, false, 0);
+        let hits = vbox(2);
+        body.pack_start(&hits, false, false, 0);
+        let (c, e) = (cmd.clone(), entry.clone());
+        theme.connect_clicked(move |_| {
+            e.set_text("");
+            send(&c, Cmd::FontFamily(String::new()));
+        });
+        let cmd = cmd.clone();
+        entry.connect_changed(move |e| {
+            hits.foreach(|w| hits.remove(w));
+            let text = e.text();
+            let all = if text.trim().is_empty() { Vec::new() } else { font::installed() };
+            // pocas: cada una se escribe con su letra y hay que cargarla
+            let found = font::search(&all, &text, 6);
+            if found.is_empty() && !text.trim().is_empty() {
+                hits.add(&label("Ninguna fuente instalada se llama así", Some("dim small")));
+            }
+            for family in found {
+                let b = button("row", None, None);
+                let lb = label(family, None);
+                let attrs = gtk::pango::AttrList::new();
+                attrs.insert(gtk::pango::AttrString::new_family(family));
+                lb.set_attributes(Some(&attrs));
+                b.add(&lb);
+                let (cmd, family) = (cmd.clone(), family.to_string());
+                b.connect_clicked(move |_| send(&cmd, Cmd::FontFamily(family.clone())));
+                hits.add(&b);
+            }
+            hits.show_all();
+        });
+        Self { less, more, percent, weights, theme, now }
+    }
+
+    fn render(&self) {
+        let f = font::current();
+        self.percent.set_text(&format!("{} %", f.percent));
+        self.less.set_sensitive(f.percent > font::SCALE.0);
+        self.more.set_sensitive(f.percent < font::SCALE.1);
+        for (b, (w, _)) in self.weights.iter().zip(font::WEIGHTS) {
+            set_class(b, "on", w == f.weight);
+        }
+        set_class(&self.theme, "on", f.family.is_empty());
+        self.now.set_text(&if f.family.is_empty() { "Fuente del tema".into() } else { format!("Fuente: {}", f.family) });
+    }
+}
+
 impl ThemesView {
     fn new(cmd: &OnCmd) -> Self {
         let frame = Frame::new(cmd, "Temas", "more", None);
@@ -1137,6 +1244,7 @@ impl ThemesView {
             ColorPick::new(&body, "COLOR PRIMARIO", "Barras, botones encendidos y selección", &PRIMARY, cmd, Cmd::Primary),
             ColorPick::new(&body, "COLOR SECUNDARIO", "Fondo de la isla y el panel", &SECONDARY, cmd, Cmd::Secondary),
         ];
+        let font = FontPick::new(&body, cmd);
         let sizes = crate::ui::style::SIZES.map(|s| (s.key, s.name));
         let sizes = choices(&body, "TAMAÑO", 3, &sizes, |_| None, cmd, Cmd::Size);
         let bar = |k| {
@@ -1163,7 +1271,7 @@ impl ThemesView {
 
         let hidden = choices(&body, "BURBUJAS CON LA ISLA ESCONDIDA", 5, &crate::ui::tabbub::STYLES, |_| None, cmd, Cmd::TabBubbles);
         frame.add(&scroller(&body, 420));
-        Self { frame, groups: [themes, sizes, bars, hidden], colors, width, lock, dark }
+        Self { frame, groups: [themes, sizes, bars, hidden], colors, font, width, lock, dark }
     }
 }
 
@@ -1178,6 +1286,7 @@ impl View for ThemesView {
                 set_class(b, "on", *key == now);
             }
         }
+        self.font.render();
         for (pick, own) in self.colors.iter().zip(skins::current().own) {
             pick.render(own);
         }
